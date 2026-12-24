@@ -1,0 +1,21 @@
+[package]
+name = "pane-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The window and tray icon on the PC: who is connected, who may connect, settings"
+build = "build.rs"
+
+[dependencies]
+anyhow.workspace = true
+pane-control = { path = "../pane-control" }
+qrcode = { version = "0.15", default-features = false }
+rfd = "0.18"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit-wayland", "backend-winit-x11", "renderer-software", "accessibility", "system-tray", "unstable-winit-030", "raw-window-handle-06"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"

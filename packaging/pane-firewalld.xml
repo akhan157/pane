@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>Pane</short>
+  <description>Lets paired phones and tablets reach this desktop.</description>
+  <port protocol="udp" port="48990"/>
+</service>

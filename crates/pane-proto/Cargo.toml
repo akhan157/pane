@@ -1,0 +1,12 @@
+[package]
+name = "pane-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true

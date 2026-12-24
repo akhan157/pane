@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="kde_output_order_v1">
+  <copyright>
+    SPDX-FileCopyrightText: 2022 Xaver Hugl
+    SPDX-License-Identifier: MIT-CMU
+  </copyright>
+  <interface name="kde_output_order_v1" version="1">
+    <description summary="announce order of outputs">Announces the order of outputs, the most important one first.</description>
+    <event name="output"><arg name="output_name" type="string"/></event>
+    <event name="done"/>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

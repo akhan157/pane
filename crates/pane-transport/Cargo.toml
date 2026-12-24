@@ -1,0 +1,33 @@
+[package]
+name = "pane-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+pane-proto = { path = "../pane-proto" }
+quinn.workspace = true
+quinn-proto = "0.11"
+rcgen.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reed-solomon-simd = "3.1"
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+mdns-sd = "0.23"
+qrcode = { version = "0.15", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The version mdns-sd uses, so that both know an interface by the same name.
+if-addrs = "0.15"

@@ -1,0 +1,11 @@
+[package]
+name = "pane-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+opusic-sys = "0.7"

@@ -1,0 +1,511 @@
+import { ScrollView } from "std-widgets.slint";
+import { Action, Body, Glass, Look, Setting, Title, Weight } from "parts.slint";
+
+export struct DeviceRow {
+    name: string,
+    detail: string,
+    fingerprint: string,
+    connected: bool,
+}
+
+export struct FileRow {
+    name: string,
+    detail: string,
+    path: string,
+}
+
+export struct TargetRow {
+    name: string,
+    address: string,
+}
+
+export enum Service { on, off, stuck, outdated, working }
+
+component Device {
+    in property <DeviceRow> device;
+    in property <bool> confirming;
+    callback disconnect;
+    callback ask-remove;
+    callback keep;
+    callback remove;
+    vertical-stretch: 0;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.device.name; font-size: 15px; color: Look.text; overflow: elide; min-width: 60px; }
+                Body { text: root.device.detail; font-size: 13px; }
+            }
+            if !root.confirming && root.device.connected: Action {
+                text: "Disconnect";
+                clicked => { root.disconnect(); }
+            }
+            if !root.confirming: Action {
+                text: "Remove";
+                weight: danger;
+                clicked => { root.ask-remove(); }
+            }
+        }
+        if root.confirming: HorizontalLayout {
+            spacing: 8px;
+            Body {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: root.device.connected ? "This ends its connection. To come back, it has to be paired again." : "To come back, it has to be paired again.";
+            }
+            Action { text: "Keep"; clicked => { root.keep(); } }
+            Action { text: "Remove"; weight: danger; clicked => { root.remove(); } }
+        }
+    }
+}
+
+/// Something to choose from a list, with one thing that can be done with it.
+component Entry {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> action;
+    in property <Weight> weight: plain;
+    callback clicked;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.name; font-size: 15px; color: Look.text; overflow: elide; min-width: 60px; }
+            if root.detail != "": Body { text: root.detail; font-size: 13px; }
+        }
+        Action {
+            text: root.action;
+            label: root.action + " " + root.name;
+            weight: root.weight;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <bool> lit;
+    in property <string> headline: "Looking for the service";
+    in property <string> detail;
+    in property <Service> service: working;
+    in property <[DeviceRow]> devices;
+    in property <string> version;
+    in property <string> website;
+    /// Empty if this is the newest.
+    in property <string> new-version;
+    in-out property <bool> tell-updates;
+    in property <string> addresses;
+    in property <string> message;
+
+    in property <bool> asking;
+    in property <string> asking-device;
+    in property <string> asking-code;
+
+    in-out property <bool> pairing;
+    in property <image> qr;
+    // Whole pixels for every module, or some come out wider than others.
+    private property <length> qr-size: root.qr.width * max(3, floor(270 / max(1, root.qr.width))) * 1px;
+    in property <string> link;
+    in property <string> link-note;
+    in property <bool> link-ready;
+    in-out property <bool> copied;
+
+    in property <bool> share-clipboard;
+    in property <bool> calm-desktop;
+    in property <bool> autostart;
+
+    /// Whether Tailscale is there to carry files.
+    in property <bool> files;
+    in property <bool> receive-files;
+    in property <string> files-folder;
+    in property <string> files-folder-name;
+    in property <string> files-problem;
+    in property <[FileRow]> received;
+    in property <string> transfer;
+    in property <bool> transfer-running;
+    in property <bool> transfer-failed;
+    /// Choosing where files go.
+    in-out property <bool> sending;
+    in property <string> sending-what;
+    in property <string> sending-note;
+    in property <[TargetRow]> targets;
+
+    callback answer(bool);
+    callback pair;
+    callback disconnect;
+    callback remove(string);
+    callback set-share-clipboard(bool);
+    callback set-calm-desktop(bool);
+    callback set-autostart(bool);
+    callback set-tell-updates(bool);
+    callback set-service(bool);
+    callback restart-service;
+    callback dismiss-message;
+    callback choose-files;
+    callback send-to(TargetRow);
+    callback stop-sending;
+    callback dismiss-transfer;
+    callback open-file(string);
+    callback set-receive-files(bool);
+
+    private property <string> removing;
+    private property <bool> switching-off;
+
+    title: "Pane";
+    icon: @image-url("icon-lit.svg");
+    background: Look.wall;
+    default-font-size: 14px;
+    min-width: 700px;
+    min-height: 480px;
+    preferred-width: 800px;
+    preferred-height: 620px;
+
+    HorizontalLayout {
+        Glass {
+            width: 250px;
+            lit: root.lit;
+            headline: root.headline;
+            detail: root.detail;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.message != "": Rectangle {
+                background: Look.raised;
+                vertical-stretch: 0;
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    spacing: 12px;
+                    Body {
+                        text: root.message;
+                        color: Look.danger;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Action { text: "Close"; clicked => { root.dismiss-message(); } }
+                    }
+                }
+            }
+
+            if root.asking: VerticalLayout {
+                padding: 28px;
+                spacing: 14px;
+                alignment: start;
+                Title { text: "Let “" + root.asking-device + "” in?"; font-size: 27px; }
+                Body { text: "It will see your screen and use your keyboard and mouse. Allow it only if it shows this code:"; }
+                Text {
+                    text: root.asking-code;
+                    font-family: "Bricolage Grotesque";
+                    font-weight: 600;
+                    font-size: 52px;
+                    letter-spacing: 3px;
+                    color: Look.text;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Action { text: "Allow"; weight: main; clicked => { root.answer(true); } }
+                    Action { text: "Don’t allow"; clicked => { root.answer(false); } }
+                }
+            }
+
+            if !root.asking && root.pairing: VerticalLayout {
+                padding: 28px;
+                spacing: 14px;
+                alignment: start;
+                Title { text: "Pair a phone"; font-size: 27px; }
+                Body { text: "Install Pane on the phone, then point its camera at this code."; }
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: root.qr-size + 32px;
+                        height: self.width;
+                        border-radius: 12px;
+                        background: white;
+                        if root.link-ready: Image {
+                            width: root.qr-size;
+                            height: self.width;
+                            source: root.qr;
+                            image-rendering: pixelated;
+                            accessible-role: image;
+                            accessible-label: "Code that pairs a phone";
+                        }
+                    }
+                }
+                Body { text: root.link-note; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Action { text: "Back"; clicked => { root.pairing = false; } }
+                    if root.link-ready: Action {
+                        text: root.copied ? "Link copied" : "Copy as link";
+                        clicked => {
+                            copy-source.select-all();
+                            copy-source.copy();
+                            root.copied = true;
+                        }
+                    }
+                    if !root.link-ready && root.service == Service.on: Action {
+                        text: "New code";
+                        clicked => { root.pair(); }
+                    }
+                }
+            }
+
+            if !root.asking && !root.pairing && root.sending: ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding: 28px;
+                    spacing: 6px;
+                    alignment: start;
+                    Title { text: root.sending-what; font-size: 27px; }
+                    Body { text: root.sending-note; }
+                    Rectangle { height: 8px; }
+                    for target in root.targets: Entry {
+                        name: target.name;
+                        action: "Send";
+                        weight: main;
+                        clicked => { root.send-to(target); }
+                    }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Action { text: "Cancel"; clicked => { root.sending = false; } }
+                    }
+                }
+            }
+
+            if !root.asking && !root.pairing && !root.sending: ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 24px;
+                    spacing: 6px;
+                    alignment: start;
+                    if root.new-version != "": HorizontalLayout {
+                        spacing: 16px;
+                        padding-bottom: 14px;
+                        Body {
+                            text: "Pane " + root.new-version + " is out. Update this PC and your phone together.";
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Action { text: "See what is new"; clicked => { root.open-file(root.website + "/releases/latest"); } }
+                    }
+
+                    if root.service == Service.outdated || root.service == Service.stuck: VerticalLayout {
+                        padding-bottom: 20px;
+                        spacing: 10px;
+                        Title { text: root.service == Service.outdated ? "Restart to finish the update" : "The service does not answer"; }
+                        Body {
+                            text: root.lit ? "Restarting takes a few seconds and interrupts the connection. The phone comes back by itself."
+                                : root.service == Service.stuck ? "Restarting takes a few seconds. A phone that is connected right now is interrupted and comes back by itself."
+                                : "Restarting takes a few seconds.";
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Action { text: "Restart"; weight: main; clicked => { root.restart-service(); } }
+                        }
+                    }
+
+                    if root.service != Service.off: HorizontalLayout {
+                        spacing: 12px;
+                        Title { text: "Devices"; horizontal-stretch: 1; vertical-alignment: center; }
+                        Action {
+                            text: "Pair a phone";
+                            weight: root.service == Service.on ? Weight.main : Weight.plain;
+                            enabled: root.service == Service.on || root.service == Service.outdated;
+                            clicked => { root.pair(); }
+                        }
+                    }
+                    if root.service != Service.off && root.devices.length == 0: Body {
+                        text: "No phone is paired yet.";
+                    }
+                    for device in root.devices: Device {
+                        device: device;
+                        confirming: root.removing == device.fingerprint;
+                        disconnect => { root.disconnect(); }
+                        ask-remove => { root.removing = device.fingerprint; }
+                        keep => { root.removing = ""; }
+                        remove => { root.removing = ""; root.remove(device.fingerprint); }
+                    }
+
+                    if root.files && root.service != Service.off: VerticalLayout {
+                        padding-top: 14px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Title { text: "Files"; horizontal-stretch: 1; vertical-alignment: center; }
+                            Action {
+                                text: "Send files";
+                                enabled: !root.transfer-running;
+                                clicked => { root.choose-files(); }
+                            }
+                        }
+                        if root.transfer != "": HorizontalLayout {
+                            spacing: 12px;
+                            Body {
+                                text: root.transfer;
+                                color: root.transfer-failed ? Look.danger : Look.text;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Action {
+                                    text: root.transfer-running ? "Stop" : "Close";
+                                    clicked => {
+                                        if root.transfer-running { root.stop-sending(); } else { root.dismiss-transfer(); }
+                                    }
+                                }
+                            }
+                        }
+                        if root.files-problem != "": Body { text: root.files-problem; color: Look.danger; }
+                        if root.received.length == 0 && root.files-problem == "": Body {
+                            text: root.receive-files ? "Files you send to this PC appear here." : "Files sent to this PC are not saved. Change that below.";
+                        }
+                        for file in root.received: Entry {
+                            name: file.name;
+                            detail: file.detail;
+                            action: "Open";
+                            clicked => { root.open-file(file.path); }
+                        }
+                        if root.received.length > 0: HorizontalLayout {
+                            alignment: start;
+                            Action { text: "Show all in folder"; clicked => { root.open-file(root.files-folder); } }
+                        }
+                    }
+
+                    Rectangle { height: 14px; }
+                    Title { text: "Settings"; }
+                    Setting {
+                        title: "Let phones connect";
+                        detail: root.addresses;
+                        checked: root.service != Service.off;
+                        enabled: root.service != Service.working;
+                        toggled(on) => {
+                            if !on && root.lit {
+                                root.switching-off = true;
+                            } else {
+                                root.set-service(on);
+                            }
+                        }
+                    }
+                    if root.switching-off && root.lit: HorizontalLayout {
+                        spacing: 8px;
+                        padding-bottom: 8px;
+                        Body {
+                            text: "This ends the connection. No phone can connect until you switch it on again here, at the PC.";
+                            color: Look.danger;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action { text: "Keep on"; clicked => { root.switching-off = false; } }
+                                Action { text: "Switch off"; weight: danger; clicked => { root.switching-off = false; root.set-service(false); } }
+                            }
+                        }
+                    }
+                    Setting {
+                        title: "Share the clipboard";
+                        detail: "What you copy on one side can be pasted on the other.";
+                        checked: root.share-clipboard;
+                        enabled: root.service == Service.on;
+                        toggled(on) => { root.set-share-clipboard(on); }
+                    }
+                    if root.files: Setting {
+                        title: "Save files sent to this PC";
+                        detail: "Your other devices send them with Tailscale. They go to the folder " + root.files-folder-name + ".";
+                        checked: root.receive-files;
+                        enabled: root.service == Service.on;
+                        toggled(on) => { root.set-receive-files(on); }
+                    }
+                    Setting {
+                        title: "Calm the desktop";
+                        detail: "Pauses animations, blur and the blinking text cursor while a phone is connected, which saves data. Counts from the next connection.";
+                        checked: root.calm-desktop;
+                        enabled: root.service == Service.on;
+                        toggled(on) => { root.set-calm-desktop(on); }
+                    }
+                    Setting {
+                        title: "Show the tray icon after logging in";
+                        detail: "Phones can connect either way.";
+                        checked: root.autostart;
+                        toggled(on) => { root.set-autostart(on); }
+                    }
+                    Setting {
+                        title: "Tell me about new versions";
+                        detail: "Asks GitHub once a day, without saying anything about you.";
+                        checked: root.tell-updates;
+                        toggled(on) => { root.tell-updates = on; root.set-tell-updates(on); }
+                    }
+                    Rectangle { height: 14px; }
+                    Body {
+                        text: "Version " + root.version + ". Free software under the GNU GPL 3.0. Nothing about you or this PC is sent to its makers.";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Action { text: "Source code and licenses"; clicked => { root.open-file(root.website); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // Only a text input can put something on the clipboard.
+    copy-source := TextInput {
+        x: -10px;
+        width: 1px;
+        height: 1px;
+        visible: false;
+        read-only: true;
+        text: root.link;
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <bool> lit;
+    in property <bool> can-pair;
+    in property <bool> can-send;
+    callback open;
+    callback pair;
+    callback send;
+    callback disconnect;
+    callback quit;
+
+    in property <string> status;
+    tooltip: root.status;
+    icon: root.lit ? @image-url("icon-lit.svg") : @image-url("icon-dark.svg");
+    title: "Pane";
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open Pane"; activated => { root.open(); } }
+        MenuItem { title: "Pair a phone"; enabled: root.can-pair; activated => { root.pair(); } }
+        MenuItem { title: "Send files"; enabled: root.can-send; activated => { root.send(); } }
+        MenuItem { title: "Disconnect"; enabled: root.lit; activated => { root.disconnect(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
+    }
+}

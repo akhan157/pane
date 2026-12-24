@@ -1,0 +1,17 @@
+[package]
+name = "pane-host-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+pane-audio = { path = "../pane-audio" }
+tokio.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

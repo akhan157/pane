@@ -1,0 +1,24 @@
+[package]
+name = "pane-android-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+pane-proto = { path = "../pane-proto" }
+pane-client = { path = "../pane-client" }
+pane-transport = { path = "../pane-transport" }
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+pane-audio = { path = "../pane-audio" }
+jni = "0.21"
+libc = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

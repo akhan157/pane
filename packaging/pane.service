@@ -1,0 +1,16 @@
+[Unit]
+Description=Pane, this desktop on your phone
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+ExecStart=@LIB@/paned serve
+# Undoes the desktop tweaks of a session even after a crash.
+ExecStopPost=-@LIB@/paned restore-profile
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=8
+
+[Install]
+WantedBy=graphical-session.target

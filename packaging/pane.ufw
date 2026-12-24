@@ -1,0 +1,4 @@
+[Pane]
+title=Pane
+description=Lets paired phones and tablets reach this desktop
+ports=48990/udp

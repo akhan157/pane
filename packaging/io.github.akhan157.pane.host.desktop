@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pane
+Comment=Streams this desktop to paired phones
+Exec=@LIB@/paned serve
+Icon=smartphone
+StartupNotify=false
+NoDisplay=true
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,kde_output_management_v2,ext_data_control_manager_v1,org_kde_kwin_fake_input

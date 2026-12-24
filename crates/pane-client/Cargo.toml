@@ -1,0 +1,16 @@
+[package]
+name = "pane-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+pane-proto = { path = "../pane-proto" }
+pane-transport = { path = "../pane-transport" }
+quinn.workspace = true
+ruzstd = "0.9.1"
+tokio.workspace = true
+tracing.workspace = true

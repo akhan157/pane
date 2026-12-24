@@ -1,0 +1,24 @@
+[package]
+name = "pane-im"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pane-im"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+libc = "0.2"
+pane-host-input = { path = "../pane-host-input" }
+pane-proto = { path = "../pane-proto" }
+tokio = { version = "1.44", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[dev-dependencies]
+tokio = { version = "1.44", features = ["full", "test-util"] }

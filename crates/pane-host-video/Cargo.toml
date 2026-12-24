@@ -1,0 +1,31 @@
+[package]
+name = "pane-host-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Screen capture, quality decisions and hardware encoding for Pane"
+
+[dependencies]
+anyhow = "1.0"
+bytes = "1.10"
+pane-proto = { path = "../pane-proto" }
+tokio = { version = "1.44", features = ["full"] }
+tracing = "0.1"
+zstd = { version = "0.14", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+libc = "0.2"
+pane-host-input = { path = "../pane-host-input" }
+thiserror = "2.0"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+
+[dev-dependencies]
+ruzstd = "0.9.1"
+
+[build-dependencies]
+cc = "1.2"
+pkg-config = "0.3"

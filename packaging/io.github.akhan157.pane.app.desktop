@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Pane
+GenericName=Remote desktop
+Comment=Use this PC from your phone: pair devices, see who is connected
+Exec=@LIB@/pane-app
+Icon=io.github.akhan157.pane.app
+Categories=Network;RemoteAccess;
+Keywords=phone;tablet;remote;pair;qr;
+StartupNotify=true
+Actions=pair;
+
+[Desktop Action pair]
+Name=Pair a phone
+Exec=@LIB@/pane-app --pair
+Icon=io.github.akhan157.pane.app

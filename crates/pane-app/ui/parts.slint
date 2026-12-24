@@ -1,0 +1,212 @@
+import { Palette } from "std-widgets.slint";
+import "../../../android/app/src/main/res/font/bricolage.ttf";
+
+export global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> wall: dark ? #17222E : #E6EDF2;
+    out property <color> raised: dark ? #22313F : #F7FAFC;
+    out property <color> text: dark ? #ECF1F3 : #17222E;
+    out property <color> quiet: dark ? #A6B7C3 : #4B5D6B;
+    out property <color> line: dark ? #3A4D5C : #C3D0D9;
+    out property <color> main: dark ? #FFC766 : #1D4E6B;
+    out property <color> on-main: dark ? #17222E : #FFFFFF;
+    out property <color> danger: dark ? #FF9B84 : #B03A22;
+}
+
+export component Title inherits Text {
+    font-family: "Bricolage Grotesque";
+    font-weight: 600;
+    font-size: 21px;
+    letter-spacing: -0.2px;
+    color: Look.text;
+    wrap: word-wrap;
+}
+
+export component Body inherits Text {
+    font-size: 14px;
+    color: Look.quiet;
+    wrap: word-wrap;
+}
+
+export enum Weight { main, plain, danger }
+
+export component Action {
+    in property <string> text;
+    /// Says more to those who cannot see what it belongs to.
+    in property <string> label: self.text;
+    in property <Weight> weight: plain;
+    in property <bool> enabled: true;
+    callback clicked;
+    private property <color> ink: weight == Weight.main ? Look.on-main : weight == Weight.danger ? Look.danger : Look.main;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 36px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: words.preferred-width + 30px;
+    preferred-width: self.min-width;
+    max-width: self.min-width;
+    opacity: root.enabled ? 1 : 0.5;
+    forward-focus: scope;
+
+    Rectangle {
+        border-radius: 8px;
+        background: root.weight == Weight.main ? Look.main : transparent;
+        border-width: root.weight == Weight.main ? 0px : 1px;
+        border-color: Look.line;
+    }
+    Rectangle {
+        border-radius: 8px;
+        background: root.ink;
+        opacity: touch.pressed ? 0.18 : touch.has-hover ? 0.09 : 0;
+    }
+    if scope.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 11px;
+        border-width: 2px;
+        border-color: Look.main;
+    }
+    words := Text {
+        text: root.text;
+        color: root.ink;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// A setting with its explanation. The whole row switches it.
+export component Setting {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    accessible-role: switch;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(!root.checked); } }
+    vertical-stretch: 0;
+    opacity: root.enabled ? 1 : 0.5;
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.toggled(!root.checked); }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 20px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: root.title; font-size: 15px; color: Look.text; wrap: word-wrap; }
+            Body { text: root.detail; font-size: 13px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            track := Rectangle {
+                width: 42px;
+                height: 24px;
+                border-radius: 12px;
+                background: root.checked ? Look.main : transparent;
+                border-width: root.checked ? 0px : 2px;
+                border-color: Look.quiet;
+                animate background { duration: 120ms; }
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    y: 4px;
+                    x: root.checked ? 22px : 4px;
+                    background: root.checked ? Look.on-main : Look.quiet;
+                    animate x { duration: 120ms; easing: ease-out; }
+                }
+                if scope.has-focus: Rectangle {
+                    x: -4px;
+                    y: -4px;
+                    width: parent.width + 8px;
+                    height: parent.height + 8px;
+                    border-radius: 16px;
+                    border-width: 2px;
+                    border-color: Look.main;
+                }
+            }
+        }
+    }
+}
+
+/// The same window as in the phone app: lit while someone looks through it.
+export component Glass inherits Rectangle {
+    in property <bool> lit;
+    in property <string> headline;
+    in property <string> detail;
+    private property <length> bar: 5px;
+    private property <length> transom: self.height * 0.5;
+
+    background: @linear-gradient(160deg, #22394A, #4A6577);
+    Rectangle {
+        background: @linear-gradient(160deg, #2C5A76 30%, #E9AE57);
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: 500ms; easing: ease-in-out; }
+    }
+    Rectangle { y: root.transom; height: root.bar; background: Look.wall; }
+    Rectangle {
+        x: (root.width - root.bar) / 2;
+        y: root.transom;
+        width: root.bar;
+        height: root.height - root.transom;
+        background: Look.wall;
+    }
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.transom;
+        alignment: start;
+        padding: 24px;
+        spacing: 8px;
+        Title { text: root.headline; color: #FFFFFF; font-size: 27px; accessible-role: text; }
+        Body { text: root.detail; color: #E3EBF0; }
+    }
+}

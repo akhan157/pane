@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+exclude = ["bench"]
+members = [
+    "crates/pane-proto",
+    "crates/pane-transport",
+    "crates/pane-audio",
+    "crates/pane-client",
+    "crates/pane-control",
+    "crates/pane-app",
+    "crates/pane-host-video",
+    "crates/pane-host-audio",
+    "crates/pane-host-input",
+    "crates/pane-im",
+    "crates/paned",
+    "crates/pane-android-core",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+bytes = "1.10"
+quinn = "0.11"
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11"
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }

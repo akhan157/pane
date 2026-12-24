@@ -1,0 +1,71 @@
+name: Packages
+on:
+  pull_request:
+    paths: [packaging/**, .github/workflows/packages.yml, "crates/*/build.rs"]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST: "1.100.1"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &systems
+          - { name: arch, image: "archlinux:latest" }
+          - { name: fedora-43, image: "fedora:43" }
+          - { name: debian-13, image: "debian:13" }
+          - { name: ubuntu-26.04, image: "ubuntu:26.04" }
+    name: build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - name: What it takes to build
+        run: |
+          case ${{ matrix.name }} in
+          arch) pacman -Syu --noconfirm --needed base-devel git clang cmake pkgconf ffmpeg pipewire libva libglvnd zstd wayland libxkbcommon fontconfig ;;
+          fedora*) dnf install -y --setopt=install_weak_deps=False git gcc gcc-c++ clang-devel cmake make pkgconf rpm-build tar xz ffmpeg-free-devel pipewire-devel libva-devel libglvnd-devel wayland-devel libxkbcommon-devel fontconfig-devel ;;
+          *) apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates build-essential libclang-dev clang cmake pkg-config dpkg-dev libavcodec-dev libavutil-dev libpipewire-0.3-dev libva-dev libegl-dev libgles-dev libwayland-dev libxkbcommon-dev libfontconfig-dev ;;
+          esac
+      - uses: actions/checkout@v7
+      - run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain $RUST
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.name }}" }
+      - run: packaging/build.sh
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pane-${{ matrix.name }}
+          path: target/packages/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Without anything that was only needed to build it.
+  install:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *systems
+    name: install ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: "pane-${{ matrix.name }}", path: package }
+      - run: packaging/test.sh package
+        shell: bash
