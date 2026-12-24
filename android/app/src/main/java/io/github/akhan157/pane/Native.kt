@@ -24,7 +24,7 @@ object Native {
         fun cursor(x: Int, y: Int, shape: Int, visible: Boolean)
         fun cursorShape(shape: Int, width: Int, height: Int, hotX: Int, hotY: Int, rgba: ByteArray)
         fun awaitingApproval(code: String)
-        fun streaming(host: String, width: Int, height: Int, resumed: Boolean, screens: List<Screen>)
+        fun streaming(host: String, width: Int, height: Int, resumed: Boolean, screens: List<Screen>, modes: Int)
         fun reconnecting()
         fun ended(reason: Int, message: String)
         fun focus(generation: Int, editable: Boolean, purpose: Int)
@@ -106,8 +106,8 @@ object Native {
 
     @JvmStatic fun onAwaitingApproval(id: Int, code: String) = post(id) { awaitingApproval(code) }
 
-    @JvmStatic fun onStreaming(id: Int, host: String, w: Int, h: Int, resumed: Boolean, outputs: String) =
-        post(id) { streaming(host, w, h, resumed, Screen.parse(outputs)) }
+    @JvmStatic fun onStreaming(id: Int, host: String, w: Int, h: Int, resumed: Boolean, outputs: String, modes: Int) =
+        post(id) { streaming(host, w, h, resumed, Screen.parse(outputs), modes) }
 
     @JvmStatic fun onReconnecting(id: Int) = post(id) { reconnecting() }
 

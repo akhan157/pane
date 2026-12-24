@@ -28,8 +28,9 @@ import androidx.compose.ui.unit.dp
 import io.github.akhan157.pane.BuildConfig
 import io.github.akhan157.pane.Settings
 
+/** [ownScreens]: whether any PC has more to offer than its monitors. */
 @Composable
-fun SettingsPage(s: Settings, change: (Settings) -> Unit, licenses: () -> Unit, back: () -> Unit) {
+fun SettingsPage(s: Settings, ownScreens: Boolean, change: (Settings) -> Unit, licenses: () -> Unit, back: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
@@ -71,7 +72,7 @@ fun SettingsPage(s: Settings, change: (Settings) -> Unit, licenses: () -> Unit, 
                 )
                 SwitchRow("Suggestions and autocorrect", s.suggestions, { change(s.copy(suggestions = it)) })
             }
-            Group("Extra screen and separate desktop") {
+            if (ownScreens) Group("Extra screen and separate desktop") {
                 Text("Size of text and buttons", Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.bodyLarge)
                 Choice(Settings.SCALES.map { it to "$it%" }, s.desktopScale, { change(s.copy(desktopScale = it)) })
                 SwitchRow(

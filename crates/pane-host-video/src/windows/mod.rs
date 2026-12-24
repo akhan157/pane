@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::sync::Once;
 
 use anyhow::{Result, bail};
-use pane_proto::{DisplayPreference, OutputInfo};
+use pane_proto::{DisplayPreference, Offers, OutputInfo};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::HiDpi::{
@@ -18,9 +18,16 @@ use windows::Win32::UI::HiDpi::{
 use crate::frame::{CapturedFrame, ScreenInfo};
 pub use encoder::{encodes, open_encoder};
 
+pub const OFFERS: Offers = Offers {
+    extra_screen: false,
+    separate_desktop: false,
+};
+
 /// The screen as Windows hands it out, for as long as the capture callback runs.
 #[derive(Debug, Clone, Copy)]
 pub struct GpuImage<'a> {
+    /// How to turn the picture to see it as on the monitor.
+    pub turn: convert::Turn,
     pub texture: &'a ID3D11Texture2D,
 }
 

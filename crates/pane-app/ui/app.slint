@@ -125,6 +125,8 @@ export component AppWindow inherits Window {
     in property <bool> calm-desktop;
     /// Not on every system yet.
     in property <bool> can-calm;
+    /// Otherwise Tailscale does it itself.
+    in property <bool> can-receive;
     in property <bool> autostart;
 
     /// Whether Tailscale is there to carry files.
@@ -384,7 +386,7 @@ export component AppWindow inherits Window {
                         }
                         if root.files-problem != "": Body { text: root.files-problem; color: Look.danger; }
                         if root.received.length == 0 && root.files-problem == "": Body {
-                            text: root.receive-files ? "Files you send to this PC appear here." : "Files sent to this PC are not saved. Change that below.";
+                            text: !root.can-receive ? "Tailscale saves files sent to this PC in the folder " + root.files-folder-name + "." : root.receive-files ? "Files you send to this PC appear here." : "Files sent to this PC are not saved. Change that below.";
                         }
                         for file in root.received: Entry {
                             name: file.name;
@@ -437,7 +439,7 @@ export component AppWindow inherits Window {
                         enabled: root.service == Service.on;
                         toggled(on) => { root.set-share-clipboard(on); }
                     }
-                    if root.files: Setting {
+                    if root.files && root.can-receive: Setting {
                         title: "Save files sent to this PC";
                         detail: "Your other devices send them with Tailscale. They go to the folder " + root.files-folder-name + ".";
                         checked: root.receive-files;

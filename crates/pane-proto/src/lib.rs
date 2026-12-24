@@ -132,6 +132,14 @@ pub struct ServerHello {
     /// Physical outputs available for mirroring.
     pub outputs: Vec<OutputInfo>,
     pub audio: bool,
+    /// What the PC's system offers besides its monitors.
+    pub offers: Offers,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offers {
+    pub extra_screen: bool,
+    pub separate_desktop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -170,6 +170,7 @@ fn main() -> Result<()> {
         activation,
     });
     app.window.set_can_calm(cfg!(target_os = "linux"));
+    app.window.set_can_receive(cfg!(target_os = "linux"));
     app.connect_callbacks();
     APP.set(Some(Rc::clone(&app)));
 

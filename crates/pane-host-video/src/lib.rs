@@ -26,4 +26,4 @@ pub use pipeline::{
     LinkState, StreamGeometry, VideoControlHandle, VideoEvent, VideoPipeline, VideoPipelineConfig,
 };
 pub use quality::LinkQuality;
-pub use system::{KeptDesktop, missing, monitors, open_encoder, restore_settings};
+pub use system::{KeptDesktop, OFFERS, missing, monitors, open_encoder, restore_settings};

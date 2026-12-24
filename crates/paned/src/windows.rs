@@ -102,8 +102,9 @@ pub fn downloads() -> Option<PathBuf> {
     }
 }
 
+/// Never called: `Files::receive` leaves them to Tailscale here.
 pub async fn files_arrived(_files: &[PathBuf]) -> Result<()> {
-    bail!("this system is not supported yet")
+    Ok(())
 }
 
 /// While held, the PC does not go to sleep by itself. With `monitors`, those stay on as well: a

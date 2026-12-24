@@ -137,6 +137,10 @@ impl Files {
             ..State::default()
         });
         self.changed.send_replace(());
+        // There, Tailscale's own app puts them into the same folder.
+        if cfg!(windows) {
+            return;
+        }
 
         let mut wanted = self.receiving.subscribe();
         let mut pause = Duration::from_secs(1);

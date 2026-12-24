@@ -120,6 +120,7 @@ impl Accepted {
             desktop_resumed: false,
             outputs: vec![],
             audio: false,
+            offers: Default::default(),
         };
         write_control(&mut self.tx, &ControlMessage::ServerHello(hello))
             .await

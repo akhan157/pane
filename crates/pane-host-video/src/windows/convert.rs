@@ -71,6 +71,80 @@ impl Nv12 {
     }
 }
 
+/// Clockwise. Windows hands out the picture of a turned monitor as the monitor gets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    None,
+    Quarter,
+    Half,
+    ThreeQuarters,
+}
+
+impl Turn {
+    pub fn back(self) -> Self {
+        match self {
+            Self::Quarter => Self::ThreeQuarters,
+            Self::ThreeQuarters => Self::Quarter,
+            other => other,
+        }
+    }
+
+    /// Of a picture this large before.
+    pub fn size(self, (width, height): (u32, u32)) -> (u32, u32) {
+        match self {
+            Self::None | Self::Half => (width, height),
+            Self::Quarter | Self::ThreeQuarters => (height, width),
+        }
+    }
+
+    /// Where `area` of a picture of `size` ends up. Parts outside of it are left out.
+    pub fn area(self, area: DamageRect, size: (u32, u32)) -> DamageRect {
+        let (w, h) = (size.0 as u16, size.1 as u16);
+        let (x, y) = (area.x.min(w), area.y.min(h));
+        let (width, height) = (area.width.min(w - x), area.height.min(h - y));
+        let (right, bottom) = (w - x - width, h - y - height);
+        let (x, y, width, height) = match self {
+            Self::None => (x, y, width, height),
+            Self::Quarter => (bottom, x, height, width),
+            Self::Half => (right, bottom, width, height),
+            Self::ThreeQuarters => (y, right, height, width),
+        };
+        DamageRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Turns `area` of a picture of `size`, and puts it into `to`, which has no gaps between rows.
+    pub fn copy(
+        self,
+        from: &[u8],
+        stride: usize,
+        size: (u32, u32),
+        area: DamageRect,
+        to: &mut [u8],
+    ) {
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let new_stride = self.size(size).0 as usize * 4;
+        let area = Self::None.area(area, size);
+        let (left, top) = (area.x as usize, area.y as usize);
+        for y in top..top + area.height as usize {
+            let row = &from[y * stride + left * 4..][..area.width as usize * 4];
+            for (x, pixel) in (left..).zip(row.as_chunks::<4>().0) {
+                let (x, y) = match self {
+                    Self::None => (x, y),
+                    Self::Quarter => (h - 1 - y, x),
+                    Self::Half => (w - 1 - x, h - 1 - y),
+                    Self::ThreeQuarters => (y, w - 1 - x),
+                };
+                to[y * new_stride + x * 4..][..4].copy_from_slice(pixel);
+            }
+        }
+    }
+}
+
 /// A smaller picture, each pixel the mean of what it covers.
 pub fn shrink(bgrx: &[u8], stride: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     let (fw, fh, tw, th) = (
@@ -141,6 +215,39 @@ mod tests {
         assert_eq!(changed, [18, 19, 20, 21, 26, 27, 28, 29]);
         // Reaches past the edge: must not panic.
         nv12.update(&white[..7 * 32], 32, (7, 7), rect(6, 6, 9, 9));
+    }
+
+    #[test]
+    fn turned_pictures_stand_upright() {
+        // Pixels numbered by row: 1 2 3 / 4 5 6, with a gap after each row.
+        let from: Vec<u8> = [1, 2, 3, 0, 4, 5, 6, 0]
+            .iter()
+            .flat_map(|n| [*n; 4])
+            .collect();
+        for (turn, want) in [
+            (Turn::None, [1, 2, 3, 4, 5, 6]),
+            (Turn::Quarter, [4, 1, 5, 2, 6, 3]),
+            (Turn::Half, [6, 5, 4, 3, 2, 1]),
+            (Turn::ThreeQuarters, [3, 6, 2, 5, 1, 4]),
+        ] {
+            let turned = |area| {
+                let mut to = vec![0; 24];
+                turn.copy(&from, 16, (3, 2), area, &mut to);
+                to.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+            };
+            // Reaching past the edge does no harm.
+            assert_eq!(turned(rect(0, 0, 9, 9)), want, "{turn:?}");
+            let part = rect(1, 0, 2, 1);
+            let new = turn.area(part, (3, 2));
+            let width = turn.size((3, 2)).0 as u16;
+            for (i, n) in turned(part).into_iter().enumerate() {
+                let (x, y) = (i as u16 % width, i as u16 / width);
+                let inside = (new.x..new.x + new.width).contains(&x)
+                    && (new.y..new.y + new.height).contains(&y);
+                assert_eq!(n, if inside { want[i] } else { 0 }, "{turn:?} at {x}, {y}");
+            }
+            assert_eq!(turn.back().area(new, turn.size((3, 2))), part);
+        }
     }
 
     #[test]

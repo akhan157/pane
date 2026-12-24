@@ -18,7 +18,18 @@ data class Pc(
     /** From a pairing link; works once. */
     val token: String? = null,
     val lastUsed: Long = 0,
-)
+    /** One bit for each mode the PC said it has. */
+    val modes: Int = ALL_MODES,
+) {
+    fun has(mode: Int) = modes and (1 shl mode) != 0
+
+    fun offering(modes: Int) = copy(modes = modes).let { if (it.has(mode)) it else it.copy(mode = Native.MODE_MIRROR) }
+
+    companion object {
+        /** Until the first connection tells. */
+        const val ALL_MODES = 7
+    }
+}
 
 /** A PC that a link or the network told us about, before it is saved. */
 data class Offer(
@@ -59,6 +70,7 @@ object PcList {
             addresses = (offer.addresses + (known?.addresses ?: emptyList())).distinct().take(6),
             port = offer.port,
             token = offer.token ?: known?.token,
+            modes = known?.modes ?: Pc.ALL_MODES,
         ) ?: Pc(offer.fingerprint, offer.name, offer.addresses, offer.port, token = offer.token)
         return listOf(pc) + pcs.filter { it != known && it != replace }
     }
@@ -70,6 +82,7 @@ object PcList {
                 .put("addresses", JSONArray(pc.addresses)).put("port", pc.port)
                 .put("mode", pc.mode).put("screen", pc.screen ?: JSONObject.NULL)
                 .put("token", pc.token ?: JSONObject.NULL).put("lastUsed", pc.lastUsed)
+                .put("modes", pc.modes)
         )
     }.toString()
 
@@ -87,6 +100,7 @@ object PcList {
                 screen = if (o.isNull("screen")) null else o.getString("screen"),
                 token = if (o.isNull("token")) null else o.getString("token"),
                 lastUsed = o.optLong("lastUsed"),
+                modes = o.optInt("modes", Pc.ALL_MODES),
             )
         }
     }.getOrDefault(emptyList())

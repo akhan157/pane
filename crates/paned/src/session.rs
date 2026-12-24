@@ -808,6 +808,7 @@ impl Session {
             desktop_resumed: geom.desktop_resumed,
             outputs,
             audio: self.sound.running.is_some(),
+            offers: pane_host_video::OFFERS,
         };
         greet(&self.shared, &self.host, hello).await;
         self.pump.spawn(pump_video(
@@ -836,6 +837,7 @@ impl Session {
             desktop_resumed: false,
             outputs: Vec::new(),
             audio: false,
+            offers: pane_host_video::OFFERS,
         }
     }
 

@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity(), HomeActions {
                     LicensesPage { inLicenses = false }
                 } else if (inSettings) {
                     BackHandler { inSettings = false }
-                    SettingsPage(settings, ::change, { inLicenses = true }) { inSettings = false }
+                    SettingsPage(settings, pcs.isEmpty() || pcs.any { it.modes != 1 shl Native.MODE_MIRROR }, ::change, { inLicenses = true }) { inSettings = false }
                 } else {
                     Home(pcs, nearby, newVersion, { store.picture(it.fingerprint) }, this)
                 }

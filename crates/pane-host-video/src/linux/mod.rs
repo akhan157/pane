@@ -11,7 +11,7 @@ pub mod vaapi;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use pane_proto::{DisplayPreference, OutputInfo, VideoCodec};
+use pane_proto::{DisplayPreference, Offers, OutputInfo, VideoCodec};
 use tracing::warn;
 
 use crate::frame::{CapturedFrame, ScreenInfo};
@@ -25,6 +25,11 @@ pub use gpu::{gpu_buffer_read, open_encoder};
 /// A separate desktop that outlives the stream showing it.
 pub use isolated::IsolatedKwinSession as KeptDesktop;
 pub use needs::missing;
+
+pub const OFFERS: Offers = Offers {
+    extra_screen: true,
+    separate_desktop: true,
+};
 
 const VIRTUAL_OUTPUT: &str = "Pane-Virtual";
 

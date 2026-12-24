@@ -162,9 +162,12 @@ private fun MainPc(pc: Pc, near: Boolean, file: File, wide: Boolean, actions: Ho
         IconButton(onEdit) { Icon(Icons.More, "Rename or remove ${pc.name}") }
     }
     Spacer(Modifier.height(if (wide) 12.dp else 20.dp))
-    Choice(MODES.map { it.first to it.second }, pc.mode, { actions.setMode(pc, it) })
-    Explanation(MODES.first { it.first == pc.mode }.third, Modifier.padding(top = 10.dp, start = 4.dp, end = 4.dp))
-    Spacer(Modifier.height(if (wide) 12.dp else 20.dp))
+    val modes = MODES.filter { pc.has(it.first) }
+    if (modes.size > 1) {
+        Choice(modes.map { it.first to it.second }, pc.mode, { actions.setMode(pc, it) })
+        Explanation(MODES.first { it.first == pc.mode }.third, Modifier.padding(top = 10.dp, start = 4.dp, end = 4.dp))
+        Spacer(Modifier.height(if (wide) 12.dp else 20.dp))
+    }
     Button({ actions.open(pc) }, Modifier.fillMaxWidth().height(56.dp)) { Text("Connect") }
 }
 

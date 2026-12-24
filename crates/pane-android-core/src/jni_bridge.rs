@@ -255,7 +255,7 @@ impl Events for JavaEvents {
                     .collect();
                 self.call(
                     "onStreaming",
-                    "(ILjava/lang/String;IIZLjava/lang/String;)V",
+                    "(ILjava/lang/String;IIZLjava/lang/String;I)V",
                     |env| {
                         Ok(vec![
                             JArg::string(env, &hello.host_name)?,
@@ -263,6 +263,10 @@ impl Events for JavaEvents {
                             Int(hello.coded_height as jint),
                             Bool(hello.desktop_resumed),
                             JArg::string(env, &outputs.join("\n"))?,
+                            // One bit for each `MODE_`.
+                            Int(1
+                                | jint::from(hello.offers.extra_screen) << 1
+                                | jint::from(hello.offers.separate_desktop) << 2),
                         ])
                     },
                 );

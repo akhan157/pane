@@ -46,7 +46,8 @@ How: DESIGN.md.
       on the same PC. Go on only if text is as sharp, a still screen sends nothing, and the delay is
       within 3 ms.
 - [ ] Encoders: AMD first, then Intel and Nvidia.
-- [ ] The PC tells the phone what its system lacks, and the app hides it. Needs a new protocol version.
+- [x] The PC tells the phone what its system lacks, and the app hides it.
+- [x] Monitors turned on their side or upside down.
 - [x] Sound; text and images in the clipboard, without what password managers mark.
 - [x] Text field detection, through UI Automation.
 - [ ] Extra screen (existing signed driver).

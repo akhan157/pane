@@ -172,14 +172,14 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         keepScreenOn()
     }
 
-    override fun streaming(host: String, width: Int, height: Int, resumed: Boolean, screens: List<Screen>) {
+    override fun streaming(host: String, width: Int, height: Int, resumed: Boolean, screens: List<Screen>, modes: Int) {
         val first = state.phase !is Phase.Live
         state.phase = Phase.Live
         state.screens = screens
         view.setPicture(width, height, state.mode == Native.MODE_MIRROR, state.settings.desktopScale / 100f)
         if (first) {
             keepScreenOn()
-            store.update(pc.fingerprint) { it.copy(token = null, lastUsed = System.currentTimeMillis()) }
+            store.update(pc.fingerprint) { it.copy(token = null, lastUsed = System.currentTimeMillis()).offering(modes) }
             pc = pc.copy(token = null)
             shareClipboard()
         }

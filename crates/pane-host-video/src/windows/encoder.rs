@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::Interface;
 
-use super::convert::{Nv12, shrink};
+use super::convert::{Nv12, Turn, shrink};
 use crate::describe::describe;
 use crate::encoder::{EncodeRequest, EncodedPacket, EncoderConfig, VideoEncoder};
 use crate::frame::{CapturedFrame, CapturedPixels, align_even};
@@ -54,6 +54,8 @@ struct Processor {
     config: EncoderConfig,
     copy: Option<Copy>,
     picture: Nv12,
+    /// The screen as one sees it, if the monitor is turned.
+    upright: Vec<u8>,
     /// Larger than any encoded picture.
     out_size: u32,
 }
@@ -130,6 +132,7 @@ impl Processor {
                 config,
                 copy: None,
                 picture: Nv12::new(width, height),
+                upright: Vec::new(),
                 out_size: out_size.max(width * height * 3 / 2),
             })
         }
@@ -221,8 +224,10 @@ impl VideoEncoder for Processor {
                 Ok(())
             }
             CapturedPixels::Gpu(image) => {
+                let turn = image.turn;
                 let (copy, new) = self.copy_for(image.texture)?;
-                if copy.size != size {
+                let raw = copy.size;
+                if turn.size(raw) != size {
                     bail!("the screen changed its size");
                 }
                 let everything = [whole(size)];
@@ -233,13 +238,14 @@ impl VideoEncoder for Processor {
                 // the memory is read only while it is mapped.
                 unsafe {
                     for area in areas {
+                        let area = turn.back().area(*area, size);
                         let (x, y) = (u32::from(area.x), u32::from(area.y));
                         let part = D3D11_BOX {
-                            left: x.min(size.0),
-                            top: y.min(size.1),
+                            left: x,
+                            top: y,
                             front: 0,
-                            right: (x + u32::from(area.width)).min(size.0),
-                            bottom: (y + u32::from(area.height)).min(size.1),
+                            right: x + u32::from(area.width),
+                            bottom: y + u32::from(area.height),
                             back: 1,
                         };
                         context.CopySubresourceRegion(
@@ -255,9 +261,20 @@ impl VideoEncoder for Processor {
                     }
                     context.Map(&texture, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
                     let stride = map.RowPitch as usize;
-                    let len = stride * (size.1 as usize - 1) + size.0 as usize * 4;
+                    let len = stride * (raw.1 as usize - 1) + raw.0 as usize * 4;
                     let data = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);
-                    self.convert(data, stride, size, areas);
+                    if turn == Turn::None {
+                        self.convert(data, stride, size, areas);
+                    } else {
+                        let mut upright = std::mem::take(&mut self.upright);
+                        upright.resize(size.0 as usize * size.1 as usize * 4, 0);
+                        for area in areas {
+                            let area = turn.back().area(*area, size);
+                            turn.copy(data, stride, raw, area, &mut upright);
+                        }
+                        self.convert(&upright, size.0 as usize * 4, size, areas);
+                        self.upright = upright;
+                    }
                     context.Unmap(&texture, 0);
                 }
                 Ok(())

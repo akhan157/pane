@@ -12,7 +12,8 @@ use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+    DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270,
+    DXGI_RATIONAL,
 };
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Interface;
 
+use super::convert::Turn;
 use super::{GpuImage, now_us, ticks_us};
 use crate::frame::{
     CapturedCursor, CapturedCursorBitmap, CapturedFrame, CapturedPixels, OutputLayout, PixelFormat,
@@ -55,7 +57,6 @@ impl From<RECT> for Rect {
 pub struct Output {
     pub name: String,
     pub rect: Rect,
-    turned: bool,
     adapter: IDXGIAdapter1,
     output: IDXGIOutput1,
 }
@@ -83,8 +84,6 @@ pub fn outputs() -> Result<Vec<Output>> {
                 found.push(Output {
                     name: name.to_string(),
                     rect: desc.DesktopCoordinates.into(),
-                    turned: ![DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED]
-                        .contains(&desc.Rotation),
                     adapter: adapter.clone(),
                     output: output.cast()?,
                 });
@@ -106,14 +105,7 @@ pub fn pick(name: Option<&str>) -> Result<Output> {
     if outputs.is_empty() {
         bail!("No monitor is connected to this PC.");
     }
-    let output = outputs.swap_remove(at);
-    if output.turned {
-        bail!(
-            "{} is turned on its side, which does not work yet.",
-            output.name
-        );
-    }
-    Ok(output)
+    Ok(outputs.swap_remove(at))
 }
 
 fn desktop() -> Rect {
@@ -128,21 +120,33 @@ fn desktop() -> Rect {
     }
 }
 
-fn duplicate(device: &ID3D11Device, output: &IDXGIOutput1) -> windows::core::Result<Duplication> {
+fn duplicate(device: &ID3D11Device, output: &Output) -> windows::core::Result<Duplication> {
     // SAFETY: both belong to the same graphics card.
-    let duplication = unsafe { output.DuplicateOutput(device)? };
+    let duplication = unsafe { output.output.DuplicateOutput(device)? };
     // SAFETY: a plain query.
     let desc = unsafe { duplication.GetDesc() };
     Ok(Duplication {
         duplication,
-        desc,
+        mode: (desc.ModeDesc.Width, desc.ModeDesc.Height),
+        refresh: desc.ModeDesc.RefreshRate,
+        turn: match desc.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => Turn::Quarter,
+            DXGI_MODE_ROTATION_ROTATE180 => Turn::Half,
+            DXGI_MODE_ROTATION_ROTATE270 => Turn::ThreeQuarters,
+            _ => Turn::None,
+        },
+        size: (output.rect.width, output.rect.height),
         held: false,
     })
 }
 
 struct Duplication {
     duplication: IDXGIOutputDuplication,
-    desc: DXGI_OUTDUPL_DESC,
+    mode: (u32, u32),
+    refresh: DXGI_RATIONAL,
+    turn: Turn,
+    /// As one sees it.
+    size: (u32, u32),
     held: bool,
 }
 
@@ -204,7 +208,9 @@ impl Duplication {
                 dirty.truncate((len / RECT_SIZE) as usize);
             }
             let moved = moves.iter().map(|m| m.DestinationRect);
-            damage.extend(moved.chain(dirty.iter().copied()).map(damage_rect));
+            let raw = self.turn.back().size(self.size);
+            let changed = moved.chain(dirty.iter().copied()).map(damage_rect);
+            damage.extend(changed.map(|area| self.turn.area(area, raw)));
             Ok(())
         };
         const MOVE_SIZE: u32 = size_of::<DXGI_OUTDUPL_MOVE_RECT>() as u32;
@@ -221,8 +227,8 @@ impl Duplication {
         DamageRect {
             x: 0,
             y: 0,
-            width: self.desc.ModeDesc.Width as u16,
-            height: self.desc.ModeDesc.Height as u16,
+            width: self.size.0 as u16,
+            height: self.size.1 as u16,
         }
     }
 
@@ -368,16 +374,14 @@ impl Capture {
             // SAFETY: a plain setting.
             let _ = unsafe { threads.SetMultithreadProtected(true) };
         }
-        let mut duplication =
-            duplicate(&device, &output.output).context("show the screen of this PC")?;
-        let mode = duplication.desc.ModeDesc;
+        let mut duplication = duplicate(&device, output).context("show the screen of this PC")?;
+        let (mode, turn, hz) = (duplication.mode, duplication.turn, duplication.refresh);
         let (rect, all) = (output.rect, desktop());
-        let hz = mode.RefreshRate;
         let info = ScreenInfo {
             logical_width: rect.width,
             logical_height: rect.height,
-            physical_width: mode.Width,
-            physical_height: mode.Height,
+            physical_width: rect.width,
+            physical_height: rect.height,
             layout: OutputLayout {
                 output_x: rect.x,
                 output_y: rect.y,
@@ -395,8 +399,9 @@ impl Capture {
         };
         info!(
             output = output.name,
-            width = mode.Width,
-            height = mode.Height,
+            width = rect.width,
+            height = rect.height,
+            ?turn,
             "Showing a monitor"
         );
         let stop = Arc::new(AtomicBool::new(false));
@@ -428,16 +433,13 @@ impl Capture {
                         if desktop() != all {
                             break None;
                         }
-                        match duplicate(&device, &output.output) {
+                        match duplicate(&device, &output) {
                             Ok(again) => break Some(again),
                             Err(err) if err.code() == DXGI_ERROR_DEVICE_REMOVED => break None,
                             Err(_) => thread::sleep(RETRY),
                         }
                     };
-                    match again.filter(|a| {
-                        let new = a.desc.ModeDesc;
-                        (new.Width, new.Height) == (mode.Width, mode.Height)
-                    }) {
+                    match again.filter(|a| (a.mode, a.turn) == (mode, turn)) {
                         Some(again) => duplication = again,
                         None => {
                             warn!("The monitor changed or went away");
@@ -530,11 +532,14 @@ fn step(
         capture_us,
         pts_ns: capture_us * 1000,
         seq: *seq,
-        width: duplication.desc.ModeDesc.Width,
-        height: duplication.desc.ModeDesc.Height,
+        width: duplication.size.0,
+        height: duplication.size.1,
         format: PixelFormat::Bgrx,
         pixels: texture.as_ref().map_or(CapturedPixels::None, |texture| {
-            CapturedPixels::Gpu(GpuImage { texture })
+            CapturedPixels::Gpu(GpuImage {
+                turn: duplication.turn,
+                texture,
+            })
         }),
         has_damage_meta: true,
         damage,

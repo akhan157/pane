@@ -30,9 +30,20 @@ class PcListTest {
     }
 
     @Test fun listSurvivesStorage() {
-        val pcs = listOf(desk, desk.copy(fingerprint = "c".repeat(64), token = "t", screen = "DP-4"))
+        val pcs = listOf(desk, desk.copy(fingerprint = "c".repeat(64), token = "t", screen = "DP-4", modes = 1))
         assertEquals(pcs, PcList.fromJson(PcList.toJson(pcs)))
         assertEquals(emptyList<Pc>(), PcList.fromJson("broken"))
+    }
+
+    @Test fun modesThePcLacksAreNotKept() {
+        assertEquals(desk, desk.offering(7))
+        assertEquals(0, desk.offering(3).mode)
+        // Saved by an older version.
+        val old = PcList.toJson(listOf(desk)).replace(",\"modes\":7", "")
+        assertEquals(listOf(desk), PcList.fromJson(old))
+        // Another key may be another system.
+        val other = offer("desk", "1.2.3.4", "b".repeat(64))
+        assertEquals(Pc.ALL_MODES, PcList.accept(listOf(desk.offering(1)), other, desk.offering(1)).single().modes)
     }
 
     private companion object {
