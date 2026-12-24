@@ -453,7 +453,7 @@ pub extern "system" fn Java_io_github_akhan157_pane_Native_connect(
         };
         let mut session = lock(&b.session);
         *session = None;
-        let sink = Arc::new(b.decoder.clone());
+        let sink = Arc::new(b.decoder.session());
         let client = Client::start(b.runtime.handle(), config, sink, Arc::new(JavaEvents(id)));
         *session = Some(Session { id, client });
         Ok(())

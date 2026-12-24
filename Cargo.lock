@@ -3528,6 +3528,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-scanner",
  "windows",
+ "windows-core",
  "zbus",
 ]
 

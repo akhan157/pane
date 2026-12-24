@@ -6,6 +6,7 @@
 //! asked for.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -35,9 +36,10 @@ pub enum CodecEvent {
 pub enum Msg<W> {
     /// The sender is told when the old surface is no longer in use.
     Window(Option<W>, mpsc::SyncSender<()>),
-    Configure(StreamConfig, Box<dyn Reply>),
-    Frame(Frame),
-    End,
+    /// These begin with the number of the session they are from.
+    Configure(u32, StreamConfig, Box<dyn Reply>),
+    Frame(u32, Frame),
+    End(u32),
     /// From the codec opened with this generation number.
     Codec(u32, CodecEvent),
 }
@@ -78,14 +80,14 @@ pub trait Backend: Sized + Send {
 /// Handle to the decoder thread.
 pub struct Decoder<W> {
     tx: mpsc::Sender<Msg<W>>,
+    sessions: AtomicU32,
 }
 
-impl<W> Clone for Decoder<W> {
-    fn clone(&self) -> Self {
-        Self {
-            tx: self.tx.clone(),
-        }
-    }
+/// What one session shows its video with. Ignored once a newer session shows something: the old one
+/// may still be saying goodbye then.
+pub struct Sink<W> {
+    tx: mpsc::Sender<Msg<W>>,
+    session: u32,
 }
 
 impl<W: Send + 'static> Decoder<W> {
@@ -96,7 +98,17 @@ impl<W: Send + 'static> Decoder<W> {
             .name("pane-decode".into())
             .spawn(move || worker.run(&rx))
             .expect("spawn decoder thread");
-        Self { tx }
+        Self {
+            tx,
+            sessions: AtomicU32::new(0),
+        }
+    }
+
+    pub fn session(&self) -> Sink<W> {
+        Sink {
+            tx: self.tx.clone(),
+            session: self.sessions.fetch_add(1, Ordering::Relaxed) + 1,
+        }
     }
 
     /// Returns once the previous window is no longer used, as Android requires.
@@ -108,15 +120,17 @@ impl<W: Send + 'static> Decoder<W> {
     }
 }
 
-impl<W: Send + 'static> VideoSink for Decoder<W> {
+impl<W: Send + 'static> VideoSink for Sink<W> {
     fn configure(&self, config: StreamConfig, feedback: Feedback) {
-        let _ = self.tx.send(Msg::Configure(config, Box::new(feedback)));
+        let _ = self
+            .tx
+            .send(Msg::Configure(self.session, config, Box::new(feedback)));
     }
     fn frame(&self, frame: Frame) {
-        let _ = self.tx.send(Msg::Frame(frame));
+        let _ = self.tx.send(Msg::Frame(self.session, frame));
     }
     fn end(&self) {
-        let _ = self.tx.send(Msg::End);
+        let _ = self.tx.send(Msg::End(self.session));
     }
 }
 
@@ -126,6 +140,8 @@ struct Worker<B: Backend> {
     codec: Option<B>,
     window: Option<B::Window>,
     stream: Option<(StreamConfig, Box<dyn Reply>)>,
+    /// The newest one that has shown something.
+    session: u32,
     generation: u32,
     failures: u32,
     free_inputs: VecDeque<usize>,
@@ -159,6 +175,7 @@ impl<B: Backend> Worker<B> {
             codec: None,
             window: None,
             stream: None,
+            session: 0,
             generation: 0,
             failures: 0,
             free_inputs: VecDeque::new(),
@@ -224,15 +241,18 @@ impl<B: Backend> Worker<B> {
                 self.set_window(window);
                 let _ = done.try_send(());
             }
-            Msg::Configure(config, reply) => {
+            Msg::Configure(session, ..) | Msg::Frame(session, _) | Msg::End(session)
+                if session < self.session => {}
+            Msg::Configure(session, config, reply) => {
+                self.session = session;
                 self.close();
                 self.stream = Some((config, reply));
                 self.failures = 0;
                 self.missed_frames = false;
                 self.open();
             }
-            Msg::Frame(frame) => self.frame(frame),
-            Msg::End => {
+            Msg::Frame(_, frame) => self.frame(frame),
+            Msg::End(_) => {
                 self.close();
                 self.stream = None;
             }
@@ -503,6 +523,9 @@ mod tests {
             self.worker.handle(Msg::Window(w, mpsc::sync_channel(1).0));
         }
         fn configure(&mut self) {
+            self.configure_for(1);
+        }
+        fn configure_for(&mut self, session: u32) {
             let config = StreamConfig {
                 epoch: 1,
                 codec: VideoCodec::Hevc,
@@ -510,28 +533,31 @@ mod tests {
                 height: 10,
             };
             self.worker
-                .handle(Msg::Configure(config, Box::new(self.log.clone())));
+                .handle(Msg::Configure(session, config, Box::new(self.log.clone())));
         }
         fn frame(&mut self, id: u64, key: bool, data: &'static [u8]) {
-            self.worker.handle(Msg::Frame(Frame {
-                header: VideoFrameHeader {
-                    session_epoch: 1,
-                    frame_id: id,
-                    reference_frame_id: id - 1,
-                    kind: if key {
-                        FrameKind::Keyframe
-                    } else {
-                        FrameKind::Delta
+            self.worker.handle(Msg::Frame(
+                self.worker.session,
+                Frame {
+                    header: VideoFrameHeader {
+                        session_epoch: 1,
+                        frame_id: id,
+                        reference_frame_id: id - 1,
+                        kind: if key {
+                            FrameKind::Keyframe
+                        } else {
+                            FrameKind::Delta
+                        },
+                        last_input_seq: 0,
+                        capture_us: 0,
+                        encode_done_us: 0,
+                        payload_len: data.len() as u32,
+                        damage: vec![],
                     },
-                    last_input_seq: 0,
-                    capture_us: 0,
-                    encode_done_us: 0,
-                    payload_len: data.len() as u32,
-                    damage: vec![],
+                    payload: data.into(),
+                    arrival: Arrival::default(),
                 },
-                payload: data.into(),
-                arrival: Arrival::default(),
-            }));
+            ));
         }
         fn codec(&mut self, e: CodecEvent) {
             self.worker.handle(Msg::Codec(self.worker.generation, e));
@@ -643,6 +669,20 @@ mod tests {
         r.worker.watch(Instant::now() + LATE * 2);
         r.worker.watch(Instant::now() + STUCK * 2);
         r.expect(&["keyframe!", "close", "drop 1", "open 2", "keyframe!"]);
+    }
+
+    #[test]
+    fn an_old_session_cannot_end_a_new_one() {
+        let mut r = Rig::new();
+        r.window(true);
+        r.configure_for(1);
+        r.configure_for(2);
+        r.expect(&["open 1", "close", "open 2"]);
+        r.worker.handle(Msg::End(1));
+        r.configure_for(1);
+        r.expect(&[]);
+        r.worker.handle(Msg::End(2));
+        r.expect(&["close"]);
     }
 
     #[test]

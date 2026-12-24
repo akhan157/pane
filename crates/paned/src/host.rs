@@ -58,7 +58,8 @@ pub struct Host {
     /// Of the main desktop, like `clipboard`.
     pub text: TextFields,
     pub clipboard: Option<ClipboardBridge>,
-    pub focus: broadcast::Sender<ControlMessage>,
+    /// What has the focus, once something was heard about it.
+    pub focus: watch::Sender<Option<ControlMessage>>,
     pub copied: broadcast::Sender<Copied>,
     /// The last one copied on the main desktop. Outlives a session, as it does on the phone.
     pub image: Arc<Mutex<Option<CopiedImage>>>,
@@ -78,7 +79,7 @@ impl Host {
         im_socket: Option<PathBuf>,
         taildrop: Option<Taildrop>,
     ) -> Arc<Self> {
-        let (focus, _) = broadcast::channel(64);
+        let (focus, _) = watch::channel(None);
         let (copied, _) = broadcast::channel(32);
         let (changed, _) = watch::channel(());
         let settings_file = config_dir.join("settings.json");
@@ -86,7 +87,7 @@ impl Host {
 
         let on_focus = {
             let focus = focus.clone();
-            move |msg| drop(focus.send(msg))
+            move |msg| drop(focus.send_replace(Some(msg)))
         };
         let text = match im_socket {
             Some(socket) if !hardware => TextFields::listen(socket, on_focus),

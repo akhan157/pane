@@ -27,7 +27,7 @@ use pane_transport::{
     read_control, write_control,
 };
 use quinn::SendStream;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
@@ -565,17 +565,32 @@ async fn watch_path(shared: Arc<Shared>, host: Arc<Host>) {
     }
 }
 
+async fn greet(shared: &Shared, host: &Host, hello: ServerHello) {
+    let _ = shared.ctrl.send(ControlMessage::ServerHello(hello)).await;
+    // A tap into a field that already has the focus should open the keyboard too.
+    let focus = host.focus.borrow().clone();
+    if let Some(focus) = focus
+        && !shared.isolated.load(Ordering::SeqCst)
+    {
+        let _ = shared.ctrl.send(focus).await;
+    }
+}
+
 /// Focus and clipboard of the main desktop, unless the client is on an isolated one.
 async fn forward_main_desktop(
     shared: Arc<Shared>,
     host: Arc<Host>,
-    mut focus: broadcast::Receiver<ControlMessage>,
+    mut focus: watch::Receiver<Option<ControlMessage>>,
     mut copied: broadcast::Receiver<Copied>,
 ) {
     use broadcast::error::RecvError;
     loop {
         let msg = tokio::select! {
-            f = focus.recv() => f,
+            f = focus.changed() => match (f, focus.borrow_and_update().clone()) {
+                (Ok(()), Some(msg)) => Ok(msg),
+                (Ok(()), None) => continue,
+                (Err(_), _) => return,
+            },
             c = copied.recv() => c.map(announce_copied),
         };
         match msg {
@@ -705,11 +720,7 @@ impl Session {
 
         if !self.host.hardware {
             let hello = self.hello_without_video(epoch);
-            let _ = self
-                .shared
-                .ctrl
-                .send(ControlMessage::ServerHello(hello))
-                .await;
+            greet(&self.shared, &self.host, hello).await;
             return true;
         }
 
@@ -797,11 +808,7 @@ impl Session {
             outputs,
             audio: self.sound.running.is_some(),
         };
-        let _ = self
-            .shared
-            .ctrl
-            .send(ControlMessage::ServerHello(hello))
-            .await;
+        greet(&self.shared, &self.host, hello).await;
         self.pump.spawn(pump_video(
             Arc::clone(&self.shared),
             events,

@@ -359,7 +359,10 @@ async fn text_reaches_input_method() {
         surrounding_text: None,
     };
     im.send(&focus).await.unwrap();
-    assert_eq!(Some(phone.next().await), focus.into_control_message());
+    assert_eq!(
+        Some(phone.next().await),
+        focus.clone().into_control_message()
+    );
 
     let commit = ControlMessage::ImeCommit {
         seq: 12,
@@ -371,6 +374,11 @@ async fn text_reaches_input_method() {
         im.recv().await.unwrap(),
         HostToIm::from_control_message(&commit)
     );
+
+    // Whoever connects now is told what has the focus.
+    let mut phone = Phone::connect(&host, &id, None).await;
+    phone.hello().await;
+    assert_eq!(Some(phone.next().await), focus.into_control_message());
 }
 
 #[test]

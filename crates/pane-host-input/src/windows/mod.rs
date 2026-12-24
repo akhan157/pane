@@ -1,11 +1,12 @@
 //! Windows: SendInput for everything, also for text in any script.
 
 mod clipboard;
+mod text_fields;
 
 pub use clipboard::{ClipboardBridge, ClipboardError};
+pub use text_fields::TextFields;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pane_proto::{ControlMessage, MouseButton};
@@ -326,30 +327,6 @@ fn send(inputs: &[INPUT]) -> Result<(), InputError> {
         Ok(())
     } else {
         Err(InputError::Refused)
-    }
-}
-
-/// Text fields are not looked at yet: text is typed, and the keyboard opens by hand.
-pub struct TextFields;
-
-impl TextFields {
-    pub fn open_main(
-        _socket: Option<PathBuf>,
-        _on_focus: impl Fn(ControlMessage) + Clone + Send + 'static,
-    ) -> Self {
-        Self
-    }
-
-    pub fn open_separate(_name: &str, _: impl Fn(ControlMessage) + Send + 'static) -> Self {
-        Self
-    }
-
-    pub fn listen(_socket: PathBuf, _: impl Fn(ControlMessage) + Send + 'static) -> Self {
-        Self
-    }
-
-    pub async fn deliver(&self, _: &ControlMessage) -> bool {
-        false
     }
 }
 
