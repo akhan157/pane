@@ -19,6 +19,6 @@ tracing.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 pane-audio = { path = "../pane-audio" }
-jni = "0.21"
+jni = "0.22"
 libc = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

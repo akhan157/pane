@@ -22,7 +22,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-backend = "0.3"
 wayland-scanner = "0.31"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 tokio = { version = "1.44", features = ["full", "test-util"] }
