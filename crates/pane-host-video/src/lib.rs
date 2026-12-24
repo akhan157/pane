@@ -6,6 +6,8 @@
 //! `missing`, `restore_settings`.
 
 pub mod cursor;
+#[cfg(any(windows, test))]
+mod describe;
 pub mod encoder;
 pub mod frame;
 pub mod pipeline;

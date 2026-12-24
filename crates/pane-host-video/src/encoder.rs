@@ -94,7 +94,7 @@ pub fn split_annexb_nals(data: &[u8]) -> Vec<&[u8]> {
     nals
 }
 
-fn remove_emulation_prevention(nal_body: &[u8]) -> Vec<u8> {
+pub(crate) fn remove_emulation_prevention(nal_body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(nal_body.len());
     let mut zeros = 0u8;
     for &b in nal_body {

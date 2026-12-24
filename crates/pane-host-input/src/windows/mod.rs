@@ -1,12 +1,14 @@
 //! Windows: SendInput for everything, also for text in any script.
 
+mod clipboard;
+
+pub use clipboard::{ClipboardBridge, ClipboardError};
+
 use std::collections::BTreeSet;
-use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pane_proto::{ControlMessage, MouseButton};
-use tokio::sync::mpsc;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_REPLACESEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -16,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
-use crate::clip::{Copied, ImageSource};
 use crate::pointer::{InputTarget, PointerOutputMapping};
 
 /// Keys left and right of the caret are pressed at most this often for one deletion.
@@ -26,10 +27,7 @@ const MAX_DELETE_KEYS: u32 = 512;
 pub enum InputError {
     #[error("Windows refused the input, probably because a program with more rights is in front")]
     Refused,
-    #[error("this system is not supported yet")]
-    NotYet,
 }
-pub type ClipboardError = InputError;
 
 /// Mouse and keyboard of the signed-in user.
 pub struct InputBackend {
@@ -352,26 +350,6 @@ impl TextFields {
 
     pub async fn deliver(&self, _: &ControlMessage) -> bool {
         false
-    }
-}
-
-pub struct ClipboardBridge(Infallible);
-
-impl ClipboardBridge {
-    pub fn start() -> Result<(Self, mpsc::Receiver<Copied>), ClipboardError> {
-        Err(InputError::NotYet)
-    }
-
-    pub fn start_separate(_name: &str) -> Result<(Self, mpsc::Receiver<Copied>), ClipboardError> {
-        Err(InputError::NotYet)
-    }
-
-    pub async fn set_text(&self, _: String) -> Result<(), ClipboardError> {
-        match self.0 {}
-    }
-
-    pub fn set_image(&self, _: String, _: ImageSource) -> Result<(), ClipboardError> {
-        match self.0 {}
     }
 }
 

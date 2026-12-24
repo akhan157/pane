@@ -6,7 +6,7 @@ use std::mem::ManuallyDrop;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use pane_proto::{DamageRect, VideoCodec};
-use tracing::info;
+use tracing::{info, warn};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Media::MediaFoundation::*;
@@ -17,6 +17,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::Interface;
 
 use super::convert::{Nv12, shrink};
+use crate::describe::describe;
 use crate::encoder::{EncodeRequest, EncodedPacket, EncoderConfig, VideoEncoder};
 use crate::frame::{CapturedFrame, CapturedPixels, align_even};
 
@@ -306,9 +307,16 @@ impl VideoEncoder for Processor {
             let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut from, mut len) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut from, None, Some(&mut len))?;
-            let bitstream = Bytes::copy_from_slice(std::slice::from_raw_parts(from, len as usize));
+            let mut bitstream =
+                Bytes::copy_from_slice(std::slice::from_raw_parts(from, len as usize));
             buffer.Unlock()?;
             let is_keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+            if is_keyframe {
+                match describe(&bitstream) {
+                    Ok(described) => bitstream = described,
+                    Err(e) => warn!("Stream header left as it is: {e:#}"),
+                }
+            }
             Ok(EncodedPacket {
                 bitstream,
                 is_keyframe,
@@ -367,6 +375,10 @@ mod tests {
                 damage: &[],
             };
             let packet = encoder.encode(&request).unwrap();
+            if packet.is_keyframe {
+                // Completing it again changes nothing.
+                assert_eq!(describe(&packet.bitstream).unwrap(), packet.bitstream);
+            }
             (packet.bitstream.len(), packet.is_keyframe)
         };
         encoder.load(&frame(&data), true).unwrap();

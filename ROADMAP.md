@@ -47,7 +47,8 @@ How: DESIGN.md.
       within 3 ms.
 - [ ] Encoders: AMD first, then Intel and Nvidia.
 - [ ] The PC tells the phone what its system lacks, and the app hides it. Needs a new protocol version.
-- [ ] Sound, clipboard, text field detection, extra screen (existing signed driver).
+- [x] Sound; text and images in the clipboard, without what password managers mark.
+- [ ] Text field detection, extra screen (existing signed driver).
 - [ ] Lock screen and administrator prompts, installer, firewall rule, start at login, updates.
 
 Separate desktop stays Linux only: Windows has no clean way to run a second hidden session.

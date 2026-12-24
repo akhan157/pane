@@ -46,6 +46,8 @@ jobs:
       - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --exclude pane-im --exclude pane-android-core --locked
+      # Uses the clipboard of whoever runs it.
+      - run: cargo test -p pane-host-input --locked -- --ignored
 
   android:
     runs-on: ubuntu-latest
