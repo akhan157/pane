@@ -26,7 +26,7 @@ Shared: protocol, connection, pairing, flow control, quality decisions, session 
 | Text and focus | pane-im, AT-SPI | Unicode SendInput, UI Automation |
 | Sound | PipeWire | WASAPI loopback |
 | Clipboard | ext-data-control | Win32 clipboard with delayed rendering |
-| Extra screen | KWin virtual output | SudoVDA (MIT), an existing driver |
+| Extra screen | KWin virtual output | Virtual Display Driver (MIT), an existing driver |
 | Separate desktop | nested KWin | none |
 
 The boundary is "a frame on the GPU plus the regions that changed" and "encode this at these
@@ -35,6 +35,32 @@ hides it. Static choice at build time: no plugins, no cost per frame.
 
 Windows needs a small service so that the lock screen and administrator prompts can be seen and
 used. The service only starts the real host in the user's session and restarts it there.
+
+## Extra screen on Windows
+
+Only a driver can add monitors. SudoVDA has the better interface, but there is no build of it with a
+signature Windows trusts: programs that ship it add its maker's own root certificate to the PC. The
+Virtual Display Driver is signed with a public certificate, so Windows takes it as it is. The installer
+trusts that maker only while it hands the driver to Windows.
+
+The driver's own way of adding monitors restarts it and is open to every program. Pane does not use it.
+`PaneScreen`, a small service, creates a software device with the driver's ID, which Windows removes
+together with the process that made it. So no crash can leave a screen behind that nobody sees. The
+service runs as the system, starts on demand, reads one line of numbers from whoever sits at the PC, and
+ends after a minute without use. It holds the monitor for as long as the daemon is connected to it.
+
+All monitors of this driver share one process and its settings. While another program has one, Pane does
+not offer the extra screen; the phone can show that monitor instead. The settings folder of another
+program is put back afterwards, also after a crash.
+
+One monitor has a mode for every size the phone is known to have. Folding and turning change the mode
+(40 ms here), and windows stay. A monitor of its own for each size would take its windows along when it
+goes. For the text size Pane uses the call behind Windows' own settings. It is not documented, so the
+monitor also claims a physical size that makes Windows recommend about the right one (100, 125, 150 or
+200 %). On narrow screens Windows limits it.
+
+The extra screen becomes the main one, or programs would open where nobody looks. Windows remembers
+that for each set of monitors, along with what is changed in its settings later.
 
 ## Quality per region on each encoder
 

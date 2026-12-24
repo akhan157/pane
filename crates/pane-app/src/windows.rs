@@ -14,7 +14,8 @@ use pane_control::{AppRequest, Request};
 use slint::winit_030::winit::window::WindowAttributes;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -214,6 +215,9 @@ pub async fn after_install() -> Result<()> {
 pub async fn before_uninstall() -> Result<()> {
     set_start(APP, None)?;
     set_start(SERVICE, None)?;
+    // What the daemon knows of screens.
+    // SAFETY: a constant name, used by nothing but Pane.
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Pane")) };
     quit().await
 }
 

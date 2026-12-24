@@ -6,8 +6,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use pane_host_input::{Copied, CopiedImage};
 use pane_proto::{
-    ClientHello, ControlMessage, DisplayPreference, FrameAck, PROTOCOL_VERSION, ServerHello,
-    SessionErrorKind, VideoCodec,
+    ClientHello, ControlMessage, DisplayPreference, FrameAck, Offers, PROTOCOL_VERSION,
+    ServerHello, SessionErrorKind, VideoCodec,
 };
 use pane_transport::auth::ClientStore;
 #[cfg(unix)]
@@ -25,6 +25,34 @@ use crate::files::Taildrop;
 use crate::host::Host;
 use crate::pairing::Pairing;
 use crate::session;
+
+#[test]
+fn a_mode_the_pc_lacks_becomes_the_closest_it_has() {
+    use DisplayPreference::{IsolatedVirtual, MirrorPhysical, VirtualMatched};
+    let separate = IsolatedVirtual {
+        width: 1968,
+        height: 2184,
+        refresh_mhz: 120_000,
+        scale_percent: 175,
+    };
+    let extra = VirtualMatched {
+        width: 1968,
+        height: 2184,
+        refresh_mhz: 120_000,
+        scale_percent: 175,
+    };
+    let has = |extra_screen, separate_desktop| Offers {
+        extra_screen,
+        separate_desktop,
+    };
+    let shown = |display, offers| session::sane_display(display, offers);
+    assert_eq!(shown(separate, has(true, true)), separate);
+    assert_eq!(shown(separate, has(true, false)), extra);
+    assert_eq!(shown(separate, has(false, false)), MirrorPhysical);
+    assert_eq!(shown(extra, has(true, false)), extra);
+    assert_eq!(shown(extra, has(false, true)), MirrorPhysical);
+    assert_eq!(shown(MirrorPhysical, has(true, true)), MirrorPhysical);
+}
 
 struct TestHost {
     addr: std::net::SocketAddr,

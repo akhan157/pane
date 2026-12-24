@@ -98,6 +98,7 @@ pub fn outputs() -> Result<Vec<Output>> {
 /// The one of that name, or else the main one.
 pub fn pick(name: Option<&str>) -> Result<Output> {
     let mut outputs = outputs()?;
+    outputs.retain(|o| !super::extra::is_extra(o));
     let at = outputs
         .iter()
         .position(|o| name == Some(o.name.as_str()))

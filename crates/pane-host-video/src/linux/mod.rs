@@ -26,10 +26,12 @@ pub use gpu::{gpu_buffer_read, open_encoder};
 pub use isolated::IsolatedKwinSession as KeptDesktop;
 pub use needs::missing;
 
-pub const OFFERS: Offers = Offers {
-    extra_screen: true,
-    separate_desktop: true,
-};
+pub fn offers() -> Offers {
+    Offers {
+        extra_screen: true,
+        separate_desktop: true,
+    }
+}
 
 const VIRTUAL_OUTPUT: &str = "Pane-Virtual";
 

@@ -34,11 +34,16 @@ OutputBaseFilename=Pane-{#Version}-setup
 ; The app is asked to end below. Windows would only close its window.
 CloseApplications=no
 
+[Tasks]
+Name: "screen"; Description: "Extra screens: a desktop in the shape of your phone, seen only there. Adds the Virtual Display Driver by MikeTheTech, which runs only while you use it."
+
 [Files]
 Source: "{#Programs}\paned.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\pane-app.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+Source: "{#Driver}\*"; DestDir: "{app}\screen"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Pane"; Filename: "{app}\pane-app.exe"
@@ -73,6 +78,28 @@ begin
   Result := '';
 end;
 
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Code: Integer;
+  Output: TExecOutput;
+  Command: String;
+begin
+  if Step <> ssPostInstall then
+    Exit;
+  Command := 'screen-remove';
+  if WizardIsTaskSelected('screen') then begin
+    Command := 'screen-install';
+    WizardForm.StatusLabel.Caption := 'Setting up extra screens...';
+  end;
+  if not ExecAndCaptureOutput(ExpandConstant('{app}\paned.exe'), Command, '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+    Code := -1;
+  if Code <> 0 then begin
+    Log(Command + ' failed: ' + StringJoin(#13#10, Output.StdErr));
+    if WizardIsTaskSelected('screen') then
+      SuppressibleMsgBox('Extra screens could not be set up. Everything else works.' + #13#10#13#10 + StringJoin(#13#10, Output.StdErr), mbInformation, MB_OK, IDOK);
+  end;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;
@@ -80,5 +107,6 @@ begin
   if Step = usUninstall then begin
     Exec(ExpandConstant('{app}\pane-app.exe'), '--before-uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
     EndByForce;
+    Exec(ExpandConstant('{app}\paned.exe'), 'screen-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;

@@ -16,8 +16,8 @@ use pane_host_video::{
     VideoPipeline, VideoPipelineConfig,
 };
 use pane_proto::{
-    ClientHello, ControlMessage, Datagram, DisplayPreference, PROTOCOL_VERSION, ServerHello,
-    SessionErrorKind, VideoCodec, decode_body, hello_version,
+    ClientHello, ControlMessage, Datagram, DisplayPreference, Offers, PROTOCOL_VERSION,
+    ServerHello, SessionErrorKind, VideoCodec, decode_body, hello_version,
 };
 use pane_transport::auth::sanitize_name;
 use pane_transport::pairing::{commit_to, pairing_code, pairing_nonce};
@@ -657,10 +657,27 @@ async fn pump_video(
     }
 }
 
-/// Keeps a client's requested size within what the encoder accepts.
-fn sane_display(display: DisplayPreference) -> DisplayPreference {
+/// What comes closest to `display` on a PC that has `offers`, in a size the encoder accepts. A
+/// client learns what this PC has only once it is connected.
+pub(crate) fn sane_display(display: DisplayPreference, offers: Offers) -> DisplayPreference {
+    use DisplayPreference::{IsolatedVirtual, MirrorPhysical, VirtualMatched};
     let side = |v: u32| v.clamp(320, 4096);
-    match display {
+    let offered = match display {
+        IsolatedVirtual {
+            width,
+            height,
+            refresh_mhz,
+            scale_percent,
+        } if !offers.separate_desktop => VirtualMatched {
+            width,
+            height,
+            refresh_mhz,
+            scale_percent,
+        },
+        other => other,
+    };
+    match offered {
+        VirtualMatched { .. } if !offers.extra_screen => MirrorPhysical,
         DisplayPreference::VirtualMatched {
             width,
             height,
@@ -705,7 +722,7 @@ impl Session {
         display: DisplayPreference,
         mirror_output: Option<String>,
     ) -> bool {
-        let display = sane_display(display);
+        let display = sane_display(display, pane_host_video::offers());
         let isolated = matches!(display, DisplayPreference::IsolatedVirtual { .. });
         let running = self.stop_stream().await;
 
@@ -757,10 +774,11 @@ impl Session {
                 warn!("Could not start the video stream: {err:#}");
                 let host = Arc::clone(&self.host);
                 let missing = tokio::task::spawn_blocking(move || host.look_for_problems()).await;
-                let why = missing
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| format!("The PC could not start the video stream: {err}."));
+                let why = missing.ok().flatten().unwrap_or_else(|| {
+                    let err = err.to_string();
+                    let err = err.trim_end_matches('.');
+                    format!("The PC could not start the video stream: {err}.")
+                });
                 self.report(&why).await;
                 return false;
             }
@@ -808,7 +826,7 @@ impl Session {
             desktop_resumed: geom.desktop_resumed,
             outputs,
             audio: self.sound.running.is_some(),
-            offers: pane_host_video::OFFERS,
+            offers: pane_host_video::offers(),
         };
         greet(&self.shared, &self.host, hello).await;
         self.pump.spawn(pump_video(
@@ -837,7 +855,7 @@ impl Session {
             desktop_resumed: false,
             outputs: Vec::new(),
             audio: false,
-            offers: pane_host_video::OFFERS,
+            offers: pane_host_video::offers(),
         }
     }
 

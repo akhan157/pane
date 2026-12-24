@@ -23,7 +23,14 @@ data class Pc(
 ) {
     fun has(mode: Int) = modes and (1 shl mode) != 0
 
-    fun offering(modes: Int) = copy(modes = modes).let { if (it.has(mode)) it else it.copy(mode = Native.MODE_MIRROR) }
+    /** Without the chosen mode, the PC shows what comes closest. */
+    fun offering(modes: Int) = copy(modes = modes).let {
+        when {
+            it.has(mode) -> it
+            it.has(Native.MODE_EXTRA) -> it.copy(mode = Native.MODE_EXTRA)
+            else -> it.copy(mode = Native.MODE_MIRROR)
+        }
+    }
 
     companion object {
         /** Until the first connection tells. */

@@ -99,6 +99,10 @@ differ per system. In each crate they sit in one module, `linux`, chosen at buil
 is shared and knows no Linux types. `other.rs` next to it answers "not supported yet" and shows what a
 new system has to provide. The checks on GitHub build and test the shared code on Windows.
 
+Extra screens on Windows need an administrator, so they have a small service of their own
+(`pane-host-video/src/windows/extra/helper.rs`, `paned screen-helper`). `packaging/windows/driver.ps1`
+gets the driver and checks that it is the one we know.
+
 Changing a message in `pane-proto` needs a new `PROTOCOL_VERSION`.
 
 ## Measurements

@@ -35,12 +35,40 @@ function Rules { Get-NetFirewallRule -DisplayName Pane -ErrorAction Ignore }
 function NewDaemon($before) { Daemon | Where-Object Id -ne $before }
 function Daemon { Get-Process paned -ErrorAction Ignore }
 
+function Drivers { @(pnputil /enum-drivers /class Display | Select-String "mttvdd.inf").Count }
+function Screens { @(Get-PnpDevice -PresentOnly -InstanceId "SWD\PANE\*", "DISPLAY\PAN0001\*" -ErrorAction Ignore).Count }
+# As the daemon does it: the screen is there for as long as the connection.
+function AskForScreen($request) {
+    $pipe = New-Object IO.Pipes.NamedPipeClientStream ".", "pane-screen", "InOut"
+    $pipe.Connect(10000)
+    $bytes = [Text.Encoding]::ASCII.GetBytes("$request`n")
+    $pipe.Write($bytes, 0, $bytes.Length)
+    $script:answer = (New-Object IO.StreamReader $pipe).ReadLine()
+    $pipe
+}
+$driversBefore = Drivers
+$trustedBefore = @(Get-ChildItem Cert:\LocalMachine\TrustedPublisher).Count
+
 Install
 foreach ($file in "paned.exe", "pane-app.exe", "LICENSE.txt", "THIRD-PARTY.txt") {
     Check "$file is there" (Test-Path "$dir\$file")
 }
 Check "one firewall rule" (@(Rules).Count -eq 1)
 Check "off until it is switched on" (!(Daemon))
+
+Check "driver is there" ((Drivers) -eq 1)
+Check "no maker stays trusted" (@(Get-ChildItem Cert:\LocalMachine\TrustedPublisher).Count -eq $trustedBefore)
+Check "service only runs when needed" ((Get-Service PaneScreen).Status -eq "Stopped")
+Start-Service PaneScreen
+$pipe = AskForScreen "60 150 1080 2424 2424 1080"
+Check "adds a screen ($answer)" ($answer -eq "ok")
+Soon "screen is there" { (Screens) -eq 2 }
+$pipe.Dispose()
+Soon "screen is gone" { (Screens) -eq 0 }
+$pipe = AskForScreen "60 150 1080 <2424>"
+Check "refuses nonsense ($answer)" ($answer -ne "ok")
+$pipe.Dispose()
+Stop-Service PaneScreen # It is the same program as the daemon.
 
 # What the app does when it is switched on.
 if (!(Test-Path $run)) { $null = New-Item $run }
@@ -54,12 +82,16 @@ Stop-Process -Id $before -Force
 Soon "comes back after a crash" { NewDaemon $before }
 
 $before = (Daemon).Id
+Start-Service PaneScreen # An upgrade has to end this too.
 Install
 Soon "runs again after an upgrade" { NewDaemon $before }
+Check "still one driver" ((Drivers) -eq 1)
 Check "still one firewall rule" (@(Rules).Count -eq 1)
 
 $null = Run "$dir\unins000.exe"
 Soon "files are gone" { !(Test-Path $dir) }
 Check "firewall rule is gone" (@(Rules).Count -eq 0)
+Check "driver is gone" ((Drivers) -eq $driversBefore)
+Check "service is gone" (!(Get-Service PaneScreen -ErrorAction Ignore))
 Check "nothing runs" (!(Get-Process paned, pane-app -ErrorAction Ignore))
 Check "nothing starts at login" (!(Get-Item $run).Property.Where({ $_ -like "Pane*" }))

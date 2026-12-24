@@ -50,7 +50,7 @@ How: DESIGN.md.
 - [x] Monitors turned on their side or upside down.
 - [x] Sound; text and images in the clipboard, without what password managers mark.
 - [x] Text field detection, through UI Automation.
-- [ ] Extra screen (existing signed driver).
+- [x] Extra screen in the shape of the phone, with an existing signed driver.
 - [x] Installer with firewall rule; start at login, back after a crash, upgrades while running.
 - [ ] Installer signed, so that Windows does not warn about it.
 - [ ] Lock screen and administrator prompts.

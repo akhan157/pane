@@ -3,6 +3,7 @@
 mod capture;
 mod convert;
 mod encoder;
+mod extra;
 
 use std::convert::Infallible;
 use std::sync::Once;
@@ -17,11 +18,14 @@ use windows::Win32::UI::HiDpi::{
 
 use crate::frame::{CapturedFrame, ScreenInfo};
 pub use encoder::{encodes, open_encoder};
+pub use extra::{install, remove, serve};
 
-pub const OFFERS: Offers = Offers {
-    extra_screen: false,
-    separate_desktop: false,
-};
+pub fn offers() -> Offers {
+    Offers {
+        extra_screen: extra::installed(),
+        separate_desktop: false,
+    }
+}
 
 /// The screen as Windows hands it out, for as long as the capture callback runs.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +67,7 @@ pub fn monitors() -> Vec<OutputInfo> {
     let outputs = capture::outputs().unwrap_or_default();
     outputs
         .into_iter()
+        .filter(|o| !extra::is_extra(o))
         .map(|o| OutputInfo {
             name: o.name,
             width: o.rect.width,
@@ -95,7 +100,9 @@ pub fn restore_settings() {}
 pub fn missing() -> Option<String> {
     real_pixels();
     match capture::outputs() {
-        Ok(outputs) if outputs.is_empty() => Some("No monitor is connected to this PC.".into()),
+        Ok(outputs) if outputs.is_empty() && !extra::installed() => {
+            Some("No monitor is connected to this PC.".into())
+        }
         Ok(_) => None,
         Err(err) => Some(format!(
             "Pane cannot see the graphics card of this PC: {err}."
@@ -108,6 +115,8 @@ pub fn gpu_buffer_read(_ok: bool) {}
 pub struct Screen {
     output: capture::Output,
     capture: Option<capture::Capture>,
+    // Goes last.
+    _extra: Option<extra::ExtraScreen>,
 }
 
 impl Screen {
@@ -118,18 +127,33 @@ impl Screen {
         _kept: Option<KeptDesktop>,
     ) -> Result<Self> {
         real_pixels();
-        match display {
-            DisplayPreference::MirrorPhysical => {}
-            DisplayPreference::VirtualMatched { .. } => {
-                bail!("Extra screens do not work with Windows yet. Choose the PC's screen.")
+        let extra = match display {
+            DisplayPreference::MirrorPhysical => {
+                extra::tidy();
+                None
             }
+            DisplayPreference::VirtualMatched {
+                width,
+                height,
+                refresh_mhz,
+                scale_percent,
+            } => Some(extra::ExtraScreen::open(
+                (width, height),
+                refresh_mhz,
+                scale_percent,
+            )?),
             DisplayPreference::IsolatedVirtual { .. } => {
                 bail!("Windows has no separate desktops. Choose the PC's screen.")
             }
-        }
+        };
+        let output = match &extra {
+            Some(extra) => extra.output.clone(),
+            None => capture::pick(mirror_output.as_deref())?,
+        };
         Ok(Self {
-            output: capture::pick(mirror_output.as_deref())?,
+            output,
             capture: None,
+            _extra: extra,
         })
     }
 

@@ -37,7 +37,8 @@ class PcListTest {
 
     @Test fun modesThePcLacksAreNotKept() {
         assertEquals(desk, desk.offering(7))
-        assertEquals(0, desk.offering(3).mode)
+        assertEquals(1, desk.offering(3).mode)
+        assertEquals(0, desk.offering(1).mode)
         // Saved by an older version.
         val old = PcList.toJson(listOf(desk)).replace(",\"modes\":7", "")
         assertEquals(listOf(desk), PcList.fromJson(old))

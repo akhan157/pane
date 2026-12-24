@@ -124,6 +124,13 @@ async fn main() -> Result<()> {
             pane_host_video::restore_settings();
             Ok(())
         }
+        // For Windows itself and the installer.
+        #[cfg(windows)]
+        Some("screen-helper") => pane_host_video::extra_screen::serve(),
+        #[cfg(windows)]
+        Some("screen-install") => pane_host_video::extra_screen::install(),
+        #[cfg(windows)]
+        Some("screen-remove") => pane_host_video::extra_screen::remove(),
         Some("help" | "h") | None => {
             print!("{USAGE}");
             Ok(())

@@ -3,7 +3,7 @@
 //! Everything that decides what is sent, when and how finely is shared. What a system has to
 //! provide is in one module per system, chosen at build time: `Screen` (capture and the desktop
 //! behind it), `open_encoder`, `encodes`, `gpu_buffer_read`, `GpuImage`, `KeptDesktop`, `monitors`, `now_us`,
-//! `missing`, `restore_settings`.
+//! `missing`, `offers`, `restore_settings`.
 
 pub mod cursor;
 #[cfg(any(windows, test))]
@@ -26,4 +26,10 @@ pub use pipeline::{
     LinkState, StreamGeometry, VideoControlHandle, VideoEvent, VideoPipeline, VideoPipelineConfig,
 };
 pub use quality::LinkQuality;
-pub use system::{KeptDesktop, OFFERS, missing, monitors, open_encoder, restore_settings};
+pub use system::{KeptDesktop, missing, monitors, offers, open_encoder, restore_settings};
+
+/// The part of extra screens on Windows that needs an administrator.
+#[cfg(windows)]
+pub mod extra_screen {
+    pub use crate::system::{install, remove, serve};
+}
