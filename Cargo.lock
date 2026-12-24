@@ -3492,6 +3492,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "windows",
 ]
 
 [[package]]
@@ -3525,6 +3526,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "windows",
  "zbus",
 ]
 
@@ -3547,6 +3549,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "windows",
  "zstd",
 ]
 
@@ -3620,6 +3623,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wayland-client",
+ "windows",
  "zbus",
 ]
 

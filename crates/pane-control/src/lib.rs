@@ -11,8 +11,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHal
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod system;
-#[cfg(not(unix))]
-#[path = "other.rs"]
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod system;
 
 pub use system::{Listener, Stream, app_path, connect, daemon_path};

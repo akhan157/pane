@@ -41,12 +41,13 @@ How: DESIGN.md.
 
 ## 0.4 Windows
 
-- [ ] First working host: capture, encoding, mouse and keyboard. Compared with Linux
+- [x] Host that works on any PC: capture, mouse, keyboard and text in any script, encoding on the processor.
+- [ ] Encoding on the graphics card. Compared with Linux
       on the same PC. Go on only if text is as sharp, a still screen sends nothing, and the delay is
       within 3 ms.
 - [ ] Encoders: AMD first, then Intel and Nvidia.
 - [ ] The PC tells the phone what its system lacks, and the app hides it. Needs a new protocol version.
-- [ ] Sound, clipboard, Unicode typing, text field detection, extra screen (existing signed driver).
+- [ ] Sound, clipboard, text field detection, extra screen (existing signed driver).
 - [ ] Lock screen and administrator prompts, installer, firewall rule, start at login, updates.
 
 Separate desktop stays Linux only: Windows has no clean way to run a second hidden session.

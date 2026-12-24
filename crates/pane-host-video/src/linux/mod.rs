@@ -11,7 +11,7 @@ pub mod vaapi;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use pane_proto::{DisplayPreference, OutputInfo};
+use pane_proto::{DisplayPreference, OutputInfo, VideoCodec};
 use tracing::warn;
 
 use crate::frame::{CapturedFrame, ScreenInfo};
@@ -58,6 +58,11 @@ pub fn now_us() -> u64 {
 fn input_method_binary() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?.with_file_name("pane-im");
     path.is_file().then_some(path)
+}
+
+/// Every graphics card that can encode does both.
+pub fn encodes(_: VideoCodec) -> bool {
+    true
 }
 
 /// The screen a client looks at, along with everything set up for it to be there.

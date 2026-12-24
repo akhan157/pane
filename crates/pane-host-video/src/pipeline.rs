@@ -17,7 +17,7 @@ use crate::cursor::{CursorTracker, convert_cursor_to_rgba};
 use crate::encoder::{EncodeRequest, EncoderConfig, VideoEncoder};
 use crate::frame::{CapturedFrame, CapturedPixels};
 use crate::quality::{LinkQuality, Purpose, QualityPolicy, damaged_pixels, is_small_change};
-use crate::system::{KeptDesktop, Screen, gpu_buffer_read, now_us, open_encoder};
+use crate::system::{KeptDesktop, Screen, encodes, gpu_buffer_read, now_us, open_encoder};
 
 /// Quiet time after the last change before the picture is refined.
 const REFINE_DELAY: Duration = Duration::from_millis(80);
@@ -50,7 +50,11 @@ impl Default for VideoPipelineConfig {
 impl VideoPipelineConfig {
     /// Builds a pipeline configuration from a client's `ClientHello` handshake.
     pub fn from_client_hello(hello: &ClientHello, session_epoch: u32) -> Self {
-        let mut decoder = *hello.decoders.first().unwrap_or(&VideoCodec::Hevc.into());
+        // The device's favorite among those this PC can encode.
+        let known = hello.decoders.iter().find(|d| encodes(d.codec));
+        let mut decoder = *known
+            .or(hello.decoders.first())
+            .unwrap_or(&VideoCodec::Hevc.into());
         if decoder.codec == VideoCodec::H264 {
             // More than this, the encoders do not do.
             decoder.max_long = decoder.max_long.min(4096);

@@ -92,7 +92,7 @@ fn limited() -> pane_proto::Decoder {
 
 /// Records an isolated desktop the size of a Fold for a few seconds, to compare its colors.
 /// Streams for six seconds and keeps the video. Meanwhile it does what it is told on stdin:
-/// `click X Y` (0 to 1) or `key EVDEV_CODE`.
+/// `click X Y` (0 to 1), `key EVDEV_CODE` or `type TEXT`.
 pub fn look(uri: &str, out: &str) -> anyhow::Result<()> {
     let (uri, out) = (PairingUri::parse(uri)?, PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
@@ -106,7 +106,7 @@ pub fn look(uri: &str, out: &str) -> anyhow::Result<()> {
             host_fingerprint: uri.fingerprint_sha256,
             identity: pane_transport::Identity::generate("look")?,
             device_name: "look".into(),
-            decoders: vec![limited()],
+            decoders: vec![limited(), VideoCodec::H264.into()],
             display: match std::env::var("MODE").as_deref() {
                 Ok("mirror") => DisplayPreference::MirrorPhysical,
                 Ok("extra") => DisplayPreference::VirtualMatched { width: 1968, height: 2184, refresh_mhz: 120_000, scale_percent: 175 },
@@ -129,6 +129,10 @@ pub fn look(uri: &str, out: &str) -> anyhow::Result<()> {
             break;
         };
         let words: Vec<_> = line.split(' ').collect();
+        if let Some(text) = line.strip_prefix("type ") {
+            client.send(M::ImeCommit { seq: client.next_seq(), focus_generation: 0, text: text.into() });
+            continue;
+        }
         let norm = |i: usize| (words[i].parse::<f64>().unwrap() * 65535.0) as u16;
         for pressed in [true, false] {
             client.send(match words[0] {

@@ -24,5 +24,8 @@ wayland-backend = "0.3"
 wayland-scanner = "0.31"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tokio = { version = "1.44", features = ["full", "test-util"] }
