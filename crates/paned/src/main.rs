@@ -297,6 +297,7 @@ async fn serve(opts: ServeOptions) -> Result<()> {
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            () = host.stop.notified() => break,
             Some(_) = sessions.join_next() => {}
             _ = look_at_interfaces.tick() => listeners.refresh().into_iter().for_each(&listen),
             incoming = arrivals.recv() => {

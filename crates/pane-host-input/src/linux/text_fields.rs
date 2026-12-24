@@ -18,6 +18,9 @@ pub struct TextFields {
     _tasks: JoinSet<()>,
 }
 
+/// Nothing here: programs report their fields to the desktop either way.
+pub struct Watching;
+
 impl TextFields {
     /// The main desktop. `socket` is where `pane-im` connects, if not at the usual place.
     pub fn open_main(
@@ -59,6 +62,11 @@ impl TextFields {
             _atspi: None,
             _tasks: tasks,
         }
+    }
+
+    /// Fields are reported as long as the result is kept.
+    pub fn watch(&self) -> Watching {
+        Watching
     }
 
     /// Hands text to the focused field. False if there is none that takes it; it can still be

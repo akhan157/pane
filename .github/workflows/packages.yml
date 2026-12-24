@@ -69,3 +69,19 @@ jobs:
         with: { name: "pane-${{ matrix.name }}", path: package }
       - run: packaging/test.sh package
         shell: bash
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/windows/build.ps1
+      - run: packaging/windows/test.ps1 (Get-Item target/packages/*.exe).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pane-windows
+          path: target/packages/*
+          if-no-files-found: error
+          retention-days: 7

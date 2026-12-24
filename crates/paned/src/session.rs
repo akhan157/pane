@@ -584,6 +584,7 @@ async fn forward_main_desktop(
     mut copied: broadcast::Receiver<Copied>,
 ) {
     use broadcast::error::RecvError;
+    let _watching = host.text.watch();
     loop {
         let msg = tokio::select! {
             f = focus.changed() => match (f, focus.borrow_and_update().clone()) {

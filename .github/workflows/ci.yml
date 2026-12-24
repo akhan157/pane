@@ -37,7 +37,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: scripts/licenses.py --check
 
-  # Everything but `pane-im`, which is only for KWin. Streaming itself answers "not supported yet".
+  # Everything but `pane-im`, which is only for KWin.
   windows:
     runs-on: windows-latest
     timeout-minutes: 30

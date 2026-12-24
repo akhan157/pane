@@ -7,8 +7,8 @@ mod backend;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod system;
-#[cfg(not(target_os = "linux"))]
-#[path = "other.rs"]
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod system;
 mod updates;
 mod words;
@@ -91,6 +91,18 @@ fn main() -> Result<()> {
                     send.push(path.to_str().context("unreadable file name")?.into());
                 }
             }
+            #[cfg(windows)]
+            "--serve" => return system::serve(),
+            #[cfg(windows)]
+            "--quit" => return wait_for(system::quit()),
+            #[cfg(windows)]
+            "--before-uninstall" => return wait_for(system::before_uninstall()),
+            #[cfg(windows)]
+            "--after-install" => {
+                if let Err(err) = wait_for(system::after_install()) {
+                    warn!("{err:#}");
+                }
+            }
             "--help" | "-h" => {
                 print!("{USAGE}");
                 return Ok(());
@@ -112,10 +124,13 @@ fn main() -> Result<()> {
                 return Ok(None);
             }
             let (_rx, mut tx) = pane_control::split(stream);
+            #[cfg(windows)]
+            system::give_way();
             tx.send(&AppRequest {
                 pair,
                 send: send.clone(),
                 activation_token: activation_token.clone(),
+                quit: false,
             })
             .await?;
             return Ok::<_, anyhow::Error>(None);
@@ -154,6 +169,7 @@ fn main() -> Result<()> {
         updated: Cell::new(false),
         activation,
     });
+    app.window.set_can_calm(cfg!(target_os = "linux"));
     app.connect_callbacks();
     APP.set(Some(Rc::clone(&app)));
 
@@ -224,6 +240,15 @@ fn main() -> Result<()> {
     }
 }
 
+/// For what is done before there is a window, or without one.
+#[cfg(windows)]
+fn wait_for(work: impl Future<Output = Result<()>>) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(work)
+}
+
 /// Starts the program that has taken the place of this one.
 fn run_again(program: &Path, visible: bool, config_dir: Option<PathBuf>) -> Result<()> {
     let mut command = std::process::Command::new(program);
@@ -275,6 +300,11 @@ async fn second_starts(listener: Option<Listener>) {
         let (mut rx, _tx) = pane_control::split(stream);
         let request = tokio::time::timeout(Duration::from_secs(1), rx.next::<AppRequest>()).await;
         if let Ok(Ok(Some(request))) = request {
+            if request.quit {
+                let _ = slint::quit_event_loop();
+                // The connection closes when this program ends.
+                return std::future::pending().await;
+            }
             on_app(move |app| {
                 *app.activation.borrow_mut() = request.activation_token;
                 // Only a new window can use the token.

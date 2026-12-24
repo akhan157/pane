@@ -13,6 +13,9 @@ The PC runs `paned`; the phone runs the app in `android/`.
   signed with `android/pane.jks` (not in git). Without that key, phones must uninstall the app
   before they can install a new build.
 
+On Windows (in development) `packaging/windows/build.ps1` makes an installer and `test.ps1` tries it out.
+Switching Pane on starts `pane-app --serve` at login, which keeps `paned` running without a window.
+
 Three ways to connect: **PC's screen** mirrors a monitor, **Extra screen** adds a monitor of the
 phone's exact size, **Separate desktop** starts a second Plasma session nobody sees on the PC. It
 keeps running for 30 minutes after the phone leaves.

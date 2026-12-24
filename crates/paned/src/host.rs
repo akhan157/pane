@@ -13,7 +13,7 @@ use pane_host_video::KeptDesktop;
 use pane_proto::ControlMessage;
 use pane_transport::auth::ClientStore;
 use pane_transport::{CLOSE_NORMAL, CLOSE_REPLACED, CLOSE_UNAUTHORIZED, clip, write_private_file};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -68,6 +68,8 @@ pub struct Host {
     active: tokio::sync::Mutex<Option<Active>>,
     kept: Mutex<HashMap<[u8; 32], Kept>>,
     next_epoch: AtomicU32,
+    /// The app wants the daemon to end.
+    pub stop: Notify,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -146,6 +148,7 @@ impl Host {
             active: tokio::sync::Mutex::new(None),
             kept: Mutex::new(HashMap::new()),
             next_epoch: AtomicU32::new(1),
+            stop: Notify::new(),
             tasks,
         });
 

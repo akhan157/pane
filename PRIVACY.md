@@ -13,7 +13,9 @@ phone can find it. `paned serve --no-mdns` turns that off.
 
 **What is stored on the PC:** the names and keys of allowed devices and when they last connected, your
 settings, the names of the last files received, and a log in the system journal with device names, addresses
-and connection numbers. No pictures, text or keystrokes.
+and connection numbers. No pictures, text or keystrokes. On Windows all of this, the log
+included, is in `%LOCALAPPDATA%\pane`. It stays when Pane is uninstalled, so that a reinstall knows your phones;
+delete the folder to be rid of it.
 
 **What is stored on the phone:** the names, addresses and keys of your PCs, your settings and the last picture
 of each desktop for the home screen. "Show desktops on the home screen" turns the pictures off and deletes

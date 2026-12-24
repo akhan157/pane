@@ -123,6 +123,8 @@ export component AppWindow inherits Window {
 
     in property <bool> share-clipboard;
     in property <bool> calm-desktop;
+    /// Not on every system yet.
+    in property <bool> can-calm;
     in property <bool> autostart;
 
     /// Whether Tailscale is there to carry files.
@@ -442,7 +444,7 @@ export component AppWindow inherits Window {
                         enabled: root.service == Service.on;
                         toggled(on) => { root.set-receive-files(on); }
                     }
-                    Setting {
+                    if root.can-calm: Setting {
                         title: "Calm the desktop";
                         detail: "Pauses animations, blur and the blinking text cursor while a phone is connected, which saves data. Counts from the next connection.";
                         checked: root.calm-desktop;

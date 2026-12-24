@@ -1,0 +1,84 @@
+; The installer for Windows. Built by packaging/windows/build.ps1.
+;
+; It runs with administrator rights and only does what needs them: files, the firewall and the entry
+; for removing it. Whatever belongs to the user is done by the app, as that user, who may be someone
+; else than the administrator.
+
+#ifndef Version
+  #error Version is missing
+#endif
+
+[Setup]
+AppId={{6C0E7B0A-6E0B-4B0E-9B53-0B8B1A2F5D7C}
+AppName=Pane
+AppVersion={#Version}
+AppVerName=Pane {#Version}
+AppPublisher=Pane
+AppPublisherURL=https://github.com/akhan157/pane
+AppSupportURL=https://github.com/akhan157/pane/issues
+VersionInfoVersion={#Version}
+DefaultDirName={autopf}\Pane
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+SetupIconFile=pane.ico
+UninstallDisplayIcon={app}\pane-app.exe
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+MinVersion=10.0.22000
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+OutputBaseFilename=Pane-{#Version}-setup
+; The app is asked to end below. Windows would only close its window.
+CloseApplications=no
+
+[Files]
+Source: "{#Programs}\paned.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\pane-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Pane"; Filename: "{app}\pane-app.exe"
+
+[Run]
+; Networks count as public until someone says otherwise, also at home. Only paired devices get in.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Pane"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Pane"" dir=in action=allow protocol=UDP program=""{app}\paned.exe"" profile=any"; Flags: runhidden; StatusMsg: "Letting your devices through the firewall..."
+Filename: "{app}\pane-app.exe"; Parameters: "--after-install"; Description: "Open Pane"; Flags: postinstall nowait runasoriginaluser skipifsilent
+Filename: "{app}\pane-app.exe"; Parameters: "--after-install --tray"; Flags: nowait runasoriginaluser; Check: WizardSilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Pane"""; Flags: runhidden; RunOnceId: "Firewall"
+
+[Code]
+procedure EndByForce;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im pane-app.exe /im paned.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  App: String;
+  Code: Integer;
+begin
+  App := ExpandConstant('{app}\pane-app.exe');
+  if FileExists(App) then
+    ExecAsOriginalUser(App, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  EndByForce;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if Step = usUninstall then begin
+    Exec(ExpandConstant('{app}\pane-app.exe'), '--before-uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    EndByForce;
+  end;
+end;

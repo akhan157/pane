@@ -93,6 +93,7 @@ async fn carry_out(request: Request, host: &Arc<Host>) -> Result<Option<Event>> 
         }
         Request::Send { target, paths } => host.files.send(target, paths)?,
         Request::StopSending => host.files.stop_sending(),
+        Request::Stop => host.stop.notify_one(),
     }
     Ok(None)
 }

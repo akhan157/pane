@@ -153,6 +153,8 @@ pub enum Request {
         paths: Vec<String>,
     },
     StopSending,
+    /// Lets everyone go and ends the daemon.
+    Stop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +186,8 @@ pub struct AppRequest {
     pub send: Vec<String>,
     /// From the launcher: without it the desktop does not let the running app come to the front.
     pub activation_token: Option<String>,
+    /// End, for an update.
+    pub quit: bool,
 }
 
 pub struct Receiver(BufReader<ReadHalf<Stream>>, Vec<u8>);

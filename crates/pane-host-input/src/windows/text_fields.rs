@@ -2,8 +2,8 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::{Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::thread;
 
 use pane_proto::{ControlMessage, InputPurpose};
 use tracing::{debug, warn};
@@ -20,10 +20,25 @@ use windows::core::{Ref, Result, implement};
 /// Focus often moves several times in a row, and some programs need a moment to say what has it.
 const SETTLE_MS: u32 = 50;
 
-/// Ends when dropped.
+/// Browsers and other programs do more work while someone asks for this, so it is only done while
+/// [`Watching`] exists.
 pub struct TextFields {
-    /// The thread that watches, and its number for Windows.
-    worker: Option<(JoinHandle<()>, u32)>,
+    reports: Option<Arc<Mutex<Reports>>>,
+    watcher: Mutex<Weak<Watcher>>,
+}
+
+/// Ends the watching when the last one is dropped.
+pub struct Watching {
+    _watcher: Option<Arc<Watcher>>,
+}
+
+/// The thread that watches.
+struct Watcher {
+    /// Which one it is, as the one before may still be ending.
+    number: u32,
+    /// Its number for Windows.
+    thread: u32,
+    reports: Arc<Mutex<Reports>>,
 }
 
 impl TextFields {
@@ -31,49 +46,93 @@ impl TextFields {
         _socket: Option<PathBuf>,
         on_focus: impl Fn(ControlMessage) + Clone + Send + 'static,
     ) -> Self {
-        let (ready, id) = mpsc::channel();
-        let worker = thread::Builder::new()
-            .name("pane-text-fields".into())
-            .spawn(move || {
-                if let Err(e) = watch(Box::new(on_focus), &ready) {
-                    warn!("Text fields are not noticed: {e}");
-                }
-            });
         Self {
-            // Without a number it has ended already.
-            worker: worker.ok().and_then(|w| Some((w, id.recv().ok()?))),
+            reports: Some(Arc::new(Mutex::new(Reports::new(Box::new(on_focus))))),
+            watcher: Mutex::default(),
         }
     }
 
     pub fn open_separate(_name: &str, _: impl Fn(ControlMessage) + Send + 'static) -> Self {
-        Self { worker: None }
+        Self {
+            reports: None,
+            watcher: Mutex::default(),
+        }
     }
 
     pub fn listen(_socket: PathBuf, _: impl Fn(ControlMessage) + Send + 'static) -> Self {
-        Self { worker: None }
+        Self {
+            reports: None,
+            watcher: Mutex::default(),
+        }
     }
 
     /// Text is always typed.
     pub async fn deliver(&self, _: &ControlMessage) -> bool {
         false
     }
+
+    /// Fields are reported as long as the result is kept.
+    pub fn watch(&self) -> Watching {
+        let mut current = lock(&self.watcher);
+        let watcher = current
+            .upgrade()
+            .or_else(|| Watcher::start(self.reports.as_ref()?).map(Arc::new));
+        *current = watcher.as_ref().map(Arc::downgrade).unwrap_or_default();
+        Watching { _watcher: watcher }
+    }
 }
 
-impl Drop for TextFields {
+impl Watcher {
+    fn start(reports: &Arc<Mutex<Reports>>) -> Option<Self> {
+        let number = {
+            let mut reports = lock(reports);
+            reports.watcher += 1;
+            reports.watcher
+        };
+        let (ready, thread) = mpsc::channel();
+        let handler = Handler {
+            number,
+            reports: Arc::clone(reports),
+        };
+        thread::Builder::new()
+            .name("pane-text-fields".into())
+            .spawn(move || {
+                if let Err(e) = watch(handler, &ready) {
+                    warn!("Text fields are not noticed: {e}");
+                }
+            })
+            .ok()?;
+        Some(Self {
+            number,
+            // Without a number it has ended already.
+            thread: thread.recv().ok()?,
+            reports: Arc::clone(reports),
+        })
+    }
+}
+
+impl Drop for Watcher {
     fn drop(&mut self) {
-        if let Some((worker, id)) = self.worker.take() {
-            // SAFETY: plain message. If the thread has ended there is nobody to get it.
-            let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            let _ = worker.join();
+        // SAFETY: plain message. If the thread has ended there is nobody to get it.
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        let mut reports = lock(&self.reports);
+        // Nobody may be told later about a field that had the focus back then.
+        reports.report(self.number, None);
+        if reports.watcher == self.number {
+            reports.watcher += 1;
         }
     }
 }
 
-fn watch(on_focus: OnFocus, ready: &mpsc::Sender<u32>) -> Result<()> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn watch(handler: Handler, ready: &mpsc::Sender<u32>) -> Result<()> {
     // SAFETY: everything made here is gone before COM is closed again.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let result = listen(on_focus, ready);
+        let result = listen(handler, ready);
         CoUninitialize();
         result
     }
@@ -81,9 +140,13 @@ fn watch(on_focus: OnFocus, ready: &mpsc::Sender<u32>) -> Result<()> {
 
 /// There are two signals, as neither is complete. Programs report their fields, but the first one in
 /// a new window may be missed. Windows reports every window, but not what is inside of web pages.
-unsafe fn listen(on_focus: OnFocus, ready: &mpsc::Sender<u32>) -> Result<()> {
+unsafe fn listen(handler: Handler, ready: &mpsc::Sender<u32>) -> Result<()> {
     // SAFETY: COM is open on this thread.
     unsafe {
+        let mut msg = MSG::default();
+        // Creates the queue that the number is good for.
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let _ = ready.send(GetCurrentThreadId());
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         // Sent along with each change, instead of asking the program for one after the other.
@@ -101,19 +164,12 @@ unsafe fn listen(on_focus: OnFocus, ready: &mpsc::Sender<u32>) -> Result<()> {
             wanted.AddProperty(property)?;
         }
         wanted.AddPattern(UIA_TextPatternId)?;
-        let handler: IUIAutomationFocusChangedEventHandler = Handler {
-            on_focus: Mutex::new((on_focus, Reported::default())),
-        }
-        .into();
+        let handler: IUIAutomationFocusChangedEventHandler = handler.into();
         automation.AddFocusChangedEventHandler(&wanted, &handler)?;
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS].map(|event| {
             let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
             SetWinEventHook(event, event, None, Some(window_focused), 0, 0, flags)
         });
-        let mut msg = MSG::default();
-        // Creates the queue that the number is good for.
-        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-        let _ = ready.send(GetCurrentThreadId());
         debug!("Watching for text fields");
         look_soon();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -163,9 +219,11 @@ fn look_soon() {
 
 type OnFocus = Box<dyn Fn(ControlMessage) + Send>;
 
-/// What the phone knows.
-#[derive(Default)]
-struct Reported {
+/// Tells what has the focus, and what was told last.
+struct Reports {
+    on_focus: OnFocus,
+    /// The only one that may report.
+    watcher: u32,
     generation: u32,
     /// Which field has the focus (consoles are all the same), and what it takes.
     field: Option<(FieldId, InputPurpose)>,
@@ -173,9 +231,38 @@ struct Reported {
 
 type FieldId = Vec<i32>;
 
+impl Reports {
+    fn new(on_focus: OnFocus) -> Self {
+        Self {
+            on_focus,
+            watcher: 0,
+            generation: 0,
+            field: None,
+        }
+    }
+
+    fn report(&mut self, watcher: u32, field: Option<(FieldId, InputPurpose)>) {
+        // Programs often tell the same thing several times.
+        if self.watcher != watcher || self.field == field {
+            return;
+        }
+        debug!(?field, "Text field");
+        self.generation = self.generation.wrapping_add(1).max(1);
+        (self.on_focus)(ControlMessage::FocusState {
+            focus_generation: self.generation,
+            editable: field.is_some(),
+            purpose: field.as_ref().map_or(InputPurpose::Normal, |f| f.1),
+            caret_rect: None,
+            surrounding_text: None,
+        });
+        self.field = field;
+    }
+}
+
 #[implement(IUIAutomationFocusChangedEventHandler)]
 struct Handler {
-    on_focus: Mutex<(OnFocus, Reported)>,
+    number: u32,
+    reports: Arc<Mutex<Reports>>,
 }
 
 impl IUIAutomationFocusChangedEventHandler_Impl for Handler_Impl {
@@ -188,22 +275,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for Handler_Impl {
             debug!("Focus not understood: {e}");
             None
         });
-        let mut locked = self.on_focus.lock().unwrap_or_else(|e| e.into_inner());
-        let (on_focus, reported) = &mut *locked;
-        // Programs often tell the same thing several times.
-        if reported.field == field {
-            return Ok(());
-        }
-        debug!(?field, "Text field");
-        reported.generation = reported.generation.wrapping_add(1).max(1);
-        on_focus(ControlMessage::FocusState {
-            focus_generation: reported.generation,
-            editable: field.is_some(),
-            purpose: field.as_ref().map_or(InputPurpose::Normal, |f| f.1),
-            caret_rect: None,
-            surrounding_text: None,
-        });
-        reported.field = field;
+        lock(&self.reports).report(self.number, field);
         Ok(())
     }
 }
@@ -310,6 +382,41 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_watcher_reports() {
+        let (tx, told) = mpsc::channel();
+        let mut reports = Reports::new(Box::new(move |msg| {
+            let ControlMessage::FocusState { editable, .. } = msg else {
+                panic!("{msg:?}")
+            };
+            tx.send(editable).unwrap();
+        }));
+        reports.watcher = 1;
+        let field = Some((vec![7], InputPurpose::Normal));
+        reports.report(1, field.clone());
+        reports.report(1, field.clone());
+        reports.report(1, None);
+        reports.watcher = 2;
+        reports.report(1, field.clone());
+        reports.report(2, field);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, false, true]);
+    }
+
+    #[test]
+    fn watches_while_someone_wants_it() {
+        let fields = TextFields::open_main(None, |_| {});
+        let current = || lock(&fields.watcher).upgrade().map(|w| w.number);
+        assert_eq!(current(), None);
+        let (one, two) = (fields.watch(), fields.watch());
+        assert_eq!(current(), Some(1));
+        drop(one);
+        assert_eq!(current(), Some(1));
+        drop(two);
+        assert_eq!(current(), None);
+        let _three = fields.watch();
+        assert_eq!(current(), Some(3));
+    }
 
     #[test]
     fn tells_fields_from_the_rest() {

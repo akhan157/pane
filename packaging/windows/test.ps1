@@ -1,0 +1,65 @@
+# Installs the package it is given, starts Pane, upgrades it while running and removes it again.
+param([Parameter(Mandatory)] $setup)
+$ErrorActionPreference = "Stop"
+$dir = "$env:ProgramFiles\Pane"
+$run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+
+function Check($what, $ok) {
+    if (!$ok) {
+        Get-Content "$env:LOCALAPPDATA\pane\paned.log" -Tail 40 -ErrorAction Ignore
+        Get-Process pane* | Format-Table Id, SessionId, StartTime, Path
+        throw "Failed: $what"
+    }
+    "ok: $what"
+}
+function Soon($what, [scriptblock] $ok) {
+    for ($i = 0; $i -lt 60; $i++) {
+        if (& $ok) { return Check $what $true }
+        Start-Sleep -Milliseconds 500
+    }
+    Check $what $false
+}
+# -Wait would also wait for Pane, which the installer starts.
+function Run($program, $arguments) {
+    $p = Start-Process $program "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $arguments" -PassThru
+    $null = $p.Handle # Without this there is no exit code.
+    $p.WaitForExit()
+    $p
+}
+function Install {
+    $p = Run $setup "/LOG=$env:TEMP\pane-setup.log"
+    if ($p.ExitCode) { Get-Content "$env:TEMP\pane-setup.log" -Tail 40 }
+    Check "installer ends well" ($p.ExitCode -eq 0)
+}
+function Rules { Get-NetFirewallRule -DisplayName Pane -ErrorAction Ignore }
+function NewDaemon($before) { Daemon | Where-Object Id -ne $before }
+function Daemon { Get-Process paned -ErrorAction Ignore }
+
+Install
+foreach ($file in "paned.exe", "pane-app.exe", "LICENSE.txt", "THIRD-PARTY.txt") {
+    Check "$file is there" (Test-Path "$dir\$file")
+}
+Check "one firewall rule" (@(Rules).Count -eq 1)
+Check "off until it is switched on" (!(Daemon))
+
+# What the app does when it is switched on.
+if (!(Test-Path $run)) { $null = New-Item $run }
+Set-ItemProperty $run "Pane service" "`"$dir\pane-app.exe`" --serve"
+Start-Process "$dir\pane-app.exe" "--serve"
+Soon "runs" { Daemon }
+$before = (Daemon).Id
+Start-Sleep 5
+Check "keeps running" ((Daemon).Id -eq $before)
+Stop-Process -Id $before -Force
+Soon "comes back after a crash" { NewDaemon $before }
+
+$before = (Daemon).Id
+Install
+Soon "runs again after an upgrade" { NewDaemon $before }
+Check "still one firewall rule" (@(Rules).Count -eq 1)
+
+$null = Run "$dir\unins000.exe"
+Soon "files are gone" { !(Test-Path $dir) }
+Check "firewall rule is gone" (@(Rules).Count -eq 0)
+Check "nothing runs" (!(Get-Process paned, pane-app -ErrorAction Ignore))
+Check "nothing starts at login" (!(Get-Item $run).Property.Where({ $_ -like "Pane*" }))
