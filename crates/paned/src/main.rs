@@ -9,8 +9,8 @@ mod session;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod system;
-#[cfg(not(target_os = "linux"))]
-#[path = "other.rs"]
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod system;
 #[cfg(test)]
 mod tests;

@@ -2,7 +2,7 @@
 //!
 //! Everything that decides what is sent, when and how finely is shared. What a system has to
 //! provide is in one module per system, chosen at build time: `Screen` (capture and the desktop
-//! behind it), `open_encoder`, `gpu_buffer_read`, `GpuImage`, `KeptDesktop`, `monitors`, `now_us`,
+//! behind it), `open_encoder`, `encodes`, `gpu_buffer_read`, `GpuImage`, `KeptDesktop`, `monitors`, `now_us`,
 //! `missing`, `restore_settings`.
 
 pub mod cursor;
@@ -15,8 +15,8 @@ pub mod quality;
 pub mod linux;
 #[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(not(target_os = "linux"))]
-#[path = "other.rs"]
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
 mod system;
 
 pub use encoder::{EncodeRequest, EncodedPacket, EncoderConfig, VideoEncoder};

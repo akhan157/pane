@@ -10,8 +10,8 @@ mod pointer;
 pub mod linux;
 #[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(not(target_os = "linux"))]
-#[path = "other.rs"]
+#[cfg(windows)]
+#[path = "windows.rs"]
 mod system;
 
 pub use clip::{Copied, CopiedImage, IMAGE_MIMES, ImageSource, next_image_id};
