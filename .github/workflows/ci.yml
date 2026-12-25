@@ -42,6 +42,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # MSVC .pdb files bloat target/debug, slowing rust-cache and test links.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
@@ -50,7 +53,25 @@ jobs:
       # Uses the clipboard of whoever runs it.
       - run: cargo test -p pane-host-input --locked -- --ignored
 
-  android:
+  android-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        id: android-platform
+        with:
+          path: ${{ env.ANDROID_HOME }}/platforms/android-37.2
+          key: android-platform-37.2-v1
+      - if: steps.android-platform.outputs.cache-hit != 'true'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" >/dev/null
+      - run: ./gradlew testDebugUnitTest lintDebug
+        working-directory: android
+
+  android-release:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -58,13 +79,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: { distribution: temurin, java-version: 21, cache: gradle }
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: rustup toolchain install $RUST --profile minimal -t aarch64-linux-android && rustup default $RUST
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-37.2" >/dev/null
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        id: android-sdk
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK }}
+            ${{ env.ANDROID_HOME }}/platforms/android-37.2
+          key: android-sdk-37.2-ndk-${{ env.NDK }}-v1
+      - if: steps.android-sdk.outputs.cache-hit != 'true'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-37.2" >/dev/null
       - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK scripts/build-android-ndk.sh
       # Unsigned: the signing key stays on the development PC.
-      - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - run: ./gradlew assembleRelease
         working-directory: android
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

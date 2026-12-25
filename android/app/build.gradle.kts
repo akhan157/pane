@@ -12,9 +12,10 @@ java {
 }
 
 /** Kept outside git. Losing it means the app must be uninstalled before the next update. */
-val signing = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { file ->
-    Properties().apply { file.inputStream().use(::load) }
-}
+val signing = providers.fileContents(rootProject.layout.projectDirectory.file("keystore.properties"))
+    .asText.orNull?.let { text ->
+        Properties().apply { text.reader().use(::load) }
+    }
 
 android {
     namespace = "io.github.akhan157.pane"
