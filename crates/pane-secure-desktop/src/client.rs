@@ -21,6 +21,7 @@ use windows::Win32::System::Memory::{
     FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
 };
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows::Win32::System::Services::SERVICE_QUERY_STATUS;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
 };
@@ -62,6 +63,27 @@ pub fn is_apart() -> bool {
     }
 }
 
+/// Starts the service without waiting: Windows may keep whoever asks for half a minute.
+fn start_soon() -> Result<()> {
+    static STARTING: AtomicBool = AtomicBool::new(false);
+    service::open(SERVICE, SERVICE_QUERY_STATUS)
+        .context("Pane's service for the lock screen is missing")?;
+    if STARTING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let starter = thread::Builder::new().name("pane-start-service".into());
+    let started = starter.spawn(|| {
+        if let Err(err) = service::start(SERVICE) {
+            warn!("Pane's service for the lock screen does not start: {err:#}");
+        }
+        STARTING.store(false, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        STARTING.store(false, Ordering::SeqCst);
+    }
+    started.map(|_| ()).map_err(Into::into)
+}
+
 /// Asks the service for a helper. Gives up as soon as `stop` is set, if there is one.
 fn connect(kind: u8, stop: Option<Arc<AtomicBool>>) -> Result<Pipe> {
     let deadline = Instant::now() + PATIENCE;
@@ -88,7 +110,7 @@ fn connect(kind: u8, stop: Option<Arc<AtomicBool>>) -> Result<Pipe> {
                 }
             }
             Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
-                service::start(SERVICE).context("Pane's service for the lock screen is missing")?;
+                start_soon()?;
             }
             Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {}
             Err(err) => return Err(err.into()),
@@ -194,14 +216,17 @@ impl View {
         [width, height]: [u32; 2],
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
-        let pipe = connect(wire::EYES, Some(stop))?;
+        let mut pipe = connect(wire::EYES, Some(stop))?;
         let mut place = Vec::with_capacity(16);
         for n in [x, y, width as i32, height as i32] {
             place.extend(n.to_le_bytes());
         }
         pipe.write(&place, ANSWER)?;
         let mut section = [0; 8];
+        // Not cut short by `stop`: the memory already belongs to this process, and only this tells where.
+        let stop = pipe.stop.take();
         pipe.read(&mut section, ANSWER)?;
+        pipe.stop = stop;
         let section = Handle(HANDLE(u64::from_le_bytes(section) as usize as *mut _));
         let stride = width as usize * 4;
         let size = stride * height as usize;
@@ -230,6 +255,8 @@ impl View {
             self.state = (look.state, Instant::now());
         }
         match look.state {
+            // Nobody should type into what they do not see.
+            State::Prompt | State::Locked if !look.seen => {}
             State::Gone => tell(Shown::Desktop),
             State::Prompt => tell(Shown::Prompt),
             State::Locked if self.state.1.elapsed() > SETTLE => tell(Shown::Lock),
@@ -346,6 +373,14 @@ type Batch = (Instant, Vec<u8>);
 #[derive(Default)]
 pub struct Hands {
     queue: Option<SyncSender<Batch>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Drop for Hands {
+    /// What still waits is not done any more. The helper lets go of everything by itself.
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Hands {
@@ -355,7 +390,8 @@ impl Hands {
         if self.queue.is_none() {
             let (queue, batches) = sync_channel(QUEUE);
             let carrier = thread::Builder::new().name("pane-hands".into());
-            if let Err(err) = carrier.spawn(move || carry(&batches)) {
+            let ended = Arc::clone(&self.ended);
+            if let Err(err) = carrier.spawn(move || carry(&batches, &ended)) {
                 warn!("Cannot reach other desktops: {err}");
                 return false;
             }
@@ -371,8 +407,8 @@ impl Hands {
     }
 }
 
-/// Hands inputs over in their order until nobody can send any more.
-fn carry(batches: &Receiver<Batch>) {
+/// Hands inputs over in their order until `ended`.
+fn carry(batches: &Receiver<Batch>, ended: &Arc<AtomicBool>) {
     let mut helper: Option<Pipe> = None;
     let mut failed: Option<Instant> = None;
     loop {
@@ -384,8 +420,14 @@ fn carry(batches: &Receiver<Batch>) {
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        if ended.load(Ordering::SeqCst) {
+            return;
+        }
+        if at.elapsed() > STALE {
+            continue;
+        }
         if helper.is_none() && failed.is_none_or(|at| at.elapsed() > PAUSE) {
-            match connect(wire::HANDS, None) {
+            match connect(wire::HANDS, Some(Arc::clone(ended))) {
                 Ok(pipe) => {
                     info!("Keys go to a desktop or program that is out of reach");
                     helper = Some(pipe);
@@ -396,11 +438,12 @@ fn carry(batches: &Receiver<Batch>) {
                 }
             }
         }
-        if at.elapsed() > STALE {
+        let left = STALE.saturating_sub(at.elapsed());
+        if left.is_zero() {
             continue;
         }
         if let Some(pipe) = &helper
-            && let Err(err) = pipe.write(&batch, ANSWER)
+            && let Err(err) = pipe.write(&batch, left)
         {
             warn!("The helper for keys is gone: {err:#}");
             helper = None;

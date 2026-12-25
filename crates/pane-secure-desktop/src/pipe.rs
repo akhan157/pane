@@ -36,7 +36,7 @@ pub struct Pipe {
     pub handle: Handle,
     done: Handle,
     /// Ends every wait once it is set.
-    stop: Option<Arc<AtomicBool>>,
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 impl Pipe {

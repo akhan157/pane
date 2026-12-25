@@ -195,8 +195,7 @@ fn press(pipe: &Pipe) -> Result<()> {
 }
 
 fn pass(front: &mut Front, desk: Desk, prompts: bool, held: &mut Held, inputs: &[INPUT]) {
-    // Asked every time, as all of it may change between one key and the next. If the desktop changes
-    // after this, Windows refuses the input.
+    // Asked right before, as all of it may change between one key and the next.
     if front.follow().is_err() {
         return;
     }
@@ -229,7 +228,7 @@ fn may_press(front: &str, meant: Desk, prompts: bool, signing_in: impl FnOnce() 
     if is(USERS) != (meant == Desk::User) {
         return May::Nothing;
     }
-    if prompts || is("Winlogon") && signing_in() {
+    if prompts && meant != Desk::SignIn || is("Winlogon") && signing_in() {
         return May::All;
     }
     // Any program may make a desktop with this name and put a prompt there. Moving the pointer is all
@@ -251,7 +250,10 @@ fn front_is_sign_in() -> bool {
     };
     // Only the system can open windows there, so the name says enough.
     process.is_ok_and(|process| {
-        image(&process).is_ok_and(|path| path.to_ascii_lowercase().ends_with(r"\logonui.exe"))
+        image(&process).is_ok_and(|path| {
+            path.to_ascii_lowercase()
+                .ends_with(r"\windows\system32\logonui.exe")
+        })
     })
 }
 
@@ -454,7 +456,7 @@ mod tests {
 
     #[test]
     fn presses_only_where_it_may() {
-        use Desk::{Apart, User};
+        use Desk::{Apart, SignIn, User};
         let off = |front, meant, signing_in| may_press(front, meant, false, || signing_in);
         assert_eq!(off("Winlogon", Apart, true), May::All);
         assert_eq!(off("Winlogon", Apart, false), May::Nothing, "a prompt");
@@ -469,6 +471,9 @@ mod tests {
         assert_eq!(on("Default", User), May::All);
         assert_eq!(on("Default", Apart), May::Nothing, "too late");
         assert_eq!(on("Winlogon", User), May::Nothing);
+        assert_eq!(on("Winlogon", SignIn), May::Nothing, "a password");
+        assert_eq!(on("Default", SignIn), May::Nothing);
+        assert_eq!(off("Winlogon", SignIn, true), May::All);
     }
 
     #[test]

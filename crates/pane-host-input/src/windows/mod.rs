@@ -9,7 +9,7 @@ pub use text_fields::TextFields;
 use std::time::{Duration, Instant};
 
 use pane_proto::{ControlMessage, MouseButton};
-use pane_secure_desktop::{Desk, Hands, Held, is_above, is_apart};
+use pane_secure_desktop::{Desk, Hands, Held, Shown, is_above, is_apart, shown};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_REPLACESEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -40,8 +40,16 @@ enum Side {
     Own,
     /// Programs with more rights, through the helper.
     Above,
-    /// The page for the password and prompts, which have a desktop of their own. Also through it.
+    /// Prompts, which have a desktop of their own. Also through it.
     Apart,
+    /// The page for the password, on the same desktop. Never a prompt.
+    SignIn,
+}
+
+impl Side {
+    fn is_apart(self) -> bool {
+        matches!(self, Self::Apart | Self::SignIn)
+    }
 }
 
 /// Mouse and keyboard of the signed-in user.
@@ -145,8 +153,11 @@ impl InputBackend {
     }
 
     /// Any character, whatever the keyboard layout.
-    pub fn type_text(&mut self, text: &str) -> Result<(), InputError> {
-        let side = self.side(false);
+    /// `generation` is that of the field it was written for.
+    pub fn type_text(&mut self, text: &str, generation: u32) -> Result<(), InputError> {
+        let Some(side) = self.side_of_text(generation) else {
+            return Ok(());
+        };
         if side == Side::Own
             && let Some(field) = hasty_field()
         {
@@ -162,7 +173,15 @@ impl InputBackend {
         self.send_to(side, &inputs)
     }
 
-    pub fn delete_surrounding(&mut self, before: u32, after: u32) -> Result<(), InputError> {
+    pub fn delete_surrounding(
+        &mut self,
+        before: u32,
+        after: u32,
+        generation: u32,
+    ) -> Result<(), InputError> {
+        let Some(side) = self.side_of_text(generation) else {
+            return Ok(());
+        };
         self.last_key = Some(Instant::now());
         let mut inputs = Vec::new();
         for _ in 0..before.min(MAX_DELETE_KEYS) {
@@ -171,20 +190,39 @@ impl InputBackend {
         for _ in 0..after.min(MAX_DELETE_KEYS) {
             tap(&mut inputs, KEY_DELETE);
         }
-        self.send(&inputs)
+        self.send_to(side, &inputs)
     }
 
     pub fn release_all(&mut self) -> Result<(), InputError> {
+        let side = self.side(false);
+        // First, as what is held has to be remembered for the desktop that was left.
+        self.turn_to(side);
         let ups = self.held.release();
         self.buttons.clear();
-        self.send(&ups)
+        self.pass(side, &ups)
+    }
+
+    /// Who has to get text. That is settled by what it was written for, never by what is in front now:
+    /// a password must not end up in a program. `None` if that is not in front any more.
+    fn side_of_text(&self, generation: u32) -> Option<Side> {
+        let side = match (text_fields::written_for(generation)?, self.side(false)) {
+            // The helper drops it if the page is gone. Nobody looks again on this side.
+            (Shown::Lock, _) => Side::SignIn,
+            (Shown::Prompt, _) => Side::Apart,
+            (Shown::Desktop, side) if side.is_apart() => return None,
+            (Shown::Desktop, side) => side,
+        };
+        Some(side)
     }
 
     /// Who has to get input now. `click` if it is for what is under the pointer.
     fn side(&self, click: bool) -> Side {
         if is_apart() {
-            Side::Apart
-        } else if !self.buttons.is_empty() && self.drag != Side::Apart {
+            match shown() {
+                Shown::Lock => Side::SignIn,
+                _ => Side::Apart,
+            }
+        } else if !self.buttons.is_empty() && !self.drag.is_apart() {
             self.drag
         } else if is_above(click) {
             Side::Above
@@ -206,17 +244,23 @@ impl InputBackend {
         if inputs.is_empty() {
             return Ok(());
         }
-        let apart = side == Side::Apart;
+        self.turn_to(side);
+        self.held.note(inputs);
+        self.pass(side, inputs)
+    }
+
+    fn turn_to(&mut self, side: Side) {
+        let apart = side.is_apart();
         if apart != self.apart {
             // Enter pressed on a prompt closes it, and is let go when the other desktop is back.
             let ups = self.held.clone().release();
             self.owed[usize::from(self.apart)].hold(&ups);
             self.apart = apart;
             let ups = self.owed[usize::from(apart)].release();
-            let _ = self.pass(side, &ups);
+            if self.pass(side, &ups).is_err() {
+                self.owed[usize::from(apart)].hold(&ups);
+            }
         }
-        self.held.note(inputs);
-        self.pass(side, inputs)
     }
 
     /// What is meant for the helper goes nowhere else, even if it cannot be reached: it may be a
@@ -225,6 +269,7 @@ impl InputBackend {
         let sent = match side {
             Side::Own => return send(inputs),
             Side::Above => self.hands.send(Desk::User, inputs),
+            Side::SignIn => self.hands.send(Desk::SignIn, inputs),
             Side::Apart => self.hands.send(Desk::Apart, inputs),
         };
         sent.then_some(()).ok_or(InputError::Refused)

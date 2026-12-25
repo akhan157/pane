@@ -2,7 +2,7 @@
 //! it is. Windows starts it when it is needed, and it ends when nobody has needed it for a while.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -88,7 +88,7 @@ struct Place(u32);
 impl Place {
     fn take(session: u32) -> Option<Self> {
         let mut guests = guests();
-        if !guests.has_room(session) {
+        if ENDING.load(Ordering::SeqCst) || !guests.has_room(session) {
             return None;
         }
         guests.sessions.push(session);
@@ -123,6 +123,9 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, error: u32) {
 
 /// Windows ends the helpers along with the process, as they are in its job.
 fn end(error: u32) -> ! {
+    static ENDED: Mutex<()> = Mutex::new(());
+    // Never given back, so that Windows is told once.
+    let _once = ENDED.lock();
     report(SERVICE_STOPPED, error);
     std::process::exit(error as i32)
 }
@@ -161,7 +164,6 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
 }
 
 fn accept() -> Result<std::convert::Infallible> {
-    let job = Arc::new(job()?);
     let mut pipe = pipe(true)?;
     guests().since = Instant::now();
     report(SERVICE_RUNNING, 0);
@@ -177,11 +179,10 @@ fn accept() -> Result<std::convert::Infallible> {
             continue;
         };
         let guest = std::mem::replace(&mut pipe, next);
-        let job = Arc::clone(&job);
         // Each on its own, so that nobody has to wait for someone who says nothing.
         let _ = thread::Builder::new().spawn(move || {
             let _place = place;
-            let _ = attend(&guest, session, &job);
+            let _ = attend(&guest, session);
         });
     }
 }
@@ -229,7 +230,7 @@ fn job() -> Result<Handle> {
 }
 
 /// Gives one connection a helper and stays until that has ended.
-fn attend(pipe: &Pipe, session: u32, job: &Handle) -> Result<()> {
+fn attend(pipe: &Pipe, session: u32) -> Result<()> {
     let mut kind = [0];
     pipe.read(&mut kind, HELLO)?;
     let mut rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
@@ -240,7 +241,9 @@ fn attend(pipe: &Pipe, session: u32, job: &Handle) -> Result<()> {
         _ => bail!("not a request"),
     }
     let daemon = daemon(pipe, session, rights)?;
-    let helper = start_helper(pipe, &daemon, kind[0], session, job)?;
+    // One for each, as they are in different sessions.
+    let job = job()?;
+    let helper = start_helper(pipe, &daemon, kind[0], session, &job)?;
     // SAFETY: both stay open.
     unsafe {
         let first = WaitForMultipleObjects(&[helper.0, daemon.0], false, INFINITE);
@@ -412,10 +415,30 @@ fn start_helper(
         daemon.0.0 as usize
     );
     let mut command: Vec<u16> = command.encode_utf16().chain([0]).collect();
-    let startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        lpDesktop: PWSTR(desktop.as_mut_ptr()),
-        ..Default::default()
+    // Part of the job from the first moment, so it cannot outlive this process.
+    let mut list = [0u64; 32];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(list.as_mut_ptr().cast());
+    let mut len = size_of::<[u64; 32]>();
+    // SAFETY: there is more than enough room for one, and the job outlives the list.
+    unsafe {
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut len)?;
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+            Some(std::ptr::from_ref(&job.0).cast()),
+            size_of::<HANDLE>(),
+            None,
+            None,
+        )?;
+    }
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            ..Default::default()
+        },
+        lpAttributeList: list,
     };
     let mut made = PROCESS_INFORMATION::default();
     // SAFETY: all texts outlive the call, and both handles are closed on every way out.
@@ -427,24 +450,15 @@ fn start_helper(
             None,
             None,
             false,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             None,
             None,
-            &startup,
+            &startup.StartupInfo,
             &mut made,
         )
         .context("start the helper")?;
-        let (helper, thread) = (Handle(made.hProcess), Handle(made.hThread));
-        let started =
-            AssignProcessToJobObject(job.0, helper.0).and_then(|()| match ResumeThread(thread.0) {
-                u32::MAX => Err(windows::core::Error::from_thread()),
-                _ => Ok(()),
-            });
-        if let Err(err) = started {
-            let _ = TerminateProcess(helper.0, 1);
-            return Err(err.into());
-        }
-        Ok(helper)
+        drop(Handle(made.hThread));
+        Ok(Handle(made.hProcess))
     }
 }
 
@@ -471,10 +485,11 @@ pub fn install(prompts: bool) -> Result<()> {
             "secure-helper",
         )
     });
-    if done.is_err() {
-        let _ = service::delete(SERVICE);
-    }
-    done
+    done.or_else(|err| {
+        service::delete(SERVICE)
+            .with_context(|| format!("the service may still run, after another error: {err:#}"))?;
+        Err(err)
+    })
 }
 
 fn choose(prompts: bool) -> Result<()> {
@@ -482,7 +497,8 @@ fn choose(prompts: bool) -> Result<()> {
     // First, as anyone may start the service again right after it was stopped.
     registry::write(HKEY_LOCAL_MACHINE, KEY, PROMPTS, Some(value))
         .context("keep the choice about administrator prompts")?;
-    if prompts_allowed() != prompts {
+    // Not being able to read it does not count as off.
+    if registry::read(HKEY_LOCAL_MACHINE, KEY, PROMPTS).as_deref() != Some(value) {
         bail!("the choice about administrator prompts was not kept");
     }
     // Helpers only look at it once.

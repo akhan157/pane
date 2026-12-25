@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::thread;
 
 use pane_proto::{ControlMessage, InputPurpose};
-use pane_secure_desktop::{Shown, is_apart};
+use pane_secure_desktop::Shown;
 use tracing::{debug, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -69,31 +69,9 @@ impl TextFields {
         }
     }
 
-    /// Text is always typed. Only what was written for a desktop that is gone counts as dealt with: the
-    /// rest of a password must not end up in a program because the PC was just unlocked.
-    pub async fn deliver(&self, msg: &ControlMessage) -> bool {
-        let (ControlMessage::ImeCommit {
-            focus_generation, ..
-        }
-        | ControlMessage::ImePreedit {
-            focus_generation, ..
-        }
-        | ControlMessage::ImeDeleteSurrounding {
-            focus_generation, ..
-        }) = msg
-        else {
-            return false;
-        };
-        // It takes a moment until the change is noticed.
-        let leaving = pane_secure_desktop::shown() != Shown::Desktop && !is_apart();
-        let late = self
-            .reports
-            .as_ref()
-            .is_some_and(|reports| lock(reports).is_late(*focus_generation));
-        if leaving || late {
-            debug!("Text for a desktop that is gone");
-        }
-        leaving || late
+    /// Text is always typed.
+    pub async fn deliver(&self, _: &ControlMessage) -> bool {
+        false
     }
 
     /// Fields are reported as long as the result is kept.
@@ -135,12 +113,20 @@ impl Watcher {
             let reports = Arc::clone(reports);
             move |shown| lock(&reports).apart(number, shown, thread)
         };
-        apart(pane_secure_desktop::shown());
+        let apart = pane_secure_desktop::watch(apart);
+        loop {
+            // It may change right now, and the newest has to come last.
+            let shown = pane_secure_desktop::shown();
+            apart(shown);
+            if pane_secure_desktop::shown() == shown {
+                break;
+            }
+        }
         Some(Self {
             number,
             thread,
             reports: Arc::clone(reports),
-            _apart: pane_secure_desktop::watch(apart),
+            _apart: apart,
         })
     }
 }
@@ -151,6 +137,9 @@ impl Drop for Watcher {
         let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
         let mut reports = lock(&self.reports);
         // Nobody may be told later about a field that had the focus back then.
+        if reports.watcher == self.number {
+            reports.shown = Shown::Desktop;
+        }
         reports.report(self.number, None);
         if reports.watcher == self.number {
             reports.watcher += 1;
@@ -253,14 +242,24 @@ fn look_soon() {
 
 type OnFocus = Box<dyn Fn(ControlMessage) + Send>;
 
+/// The desktop in front, and the number of the first field since it is.
+static FRONT: Mutex<(u32, Shown)> = Mutex::new((0, Shown::Desktop));
+
+/// Which desktop text was written for that belongs to `generation`. `None` if that is gone.
+pub fn written_for(generation: u32) -> Option<Shown> {
+    let (since, shown) = *lock(&FRONT);
+    // Counts on from the beginning at some point.
+    ((generation.wrapping_sub(since) as i32) >= 0).then_some(shown)
+}
+
 /// Tells what has the focus, and what was told last.
 struct Reports {
     on_focus: OnFocus,
     /// The only one that may report.
     watcher: u32,
     generation: u32,
-    /// The first one since another desktop is in front.
-    desktop_since: u32,
+    /// What was told last about the desktop in front.
+    shown: Shown,
     /// Which field has the focus (consoles are all the same), and what it takes.
     field: Option<(FieldId, InputPurpose)>,
 }
@@ -273,7 +272,7 @@ impl Reports {
             on_focus,
             watcher: 0,
             generation: 0,
-            desktop_since: 0,
+            shown: Shown::Desktop,
             field: None,
         }
     }
@@ -294,18 +293,14 @@ impl Reports {
                 let _ = unsafe { PostThreadMessageW(thread, WM_TIMER, WPARAM(0), LPARAM(0)) };
             }
         }
-        self.desktop_since = self.generation;
-    }
-
-    /// Whether text that belongs to `generation` was written for another desktop.
-    fn is_late(&self, generation: u32) -> bool {
-        // Counts on from the beginning at some point.
-        (generation.wrapping_sub(self.desktop_since) as i32) < 0
+        self.shown = shown;
+        *lock(&FRONT) = (self.generation, shown);
     }
 
     fn report(&mut self, watcher: u32, field: Option<(FieldId, InputPurpose)>) {
         // Programs often tell the same thing several times.
-        if self.watcher != watcher || self.field == field {
+        // The other desktop says nothing, so this is about one that is behind it.
+        if self.watcher != watcher || self.field == field || self.shown != Shown::Desktop {
             return;
         }
         match field {
@@ -451,6 +446,29 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_belongs_to_the_desktop_it_was_written_for() {
+        let mut reports = Reports::new(Box::new(|_| {}));
+        let field = |n| Some((vec![n], InputPurpose::Normal));
+        reports.watcher = 1;
+        reports.generation = u32::MAX - 2;
+        reports.apart(1, Shown::Desktop, 0);
+        reports.report(1, field(5));
+        let document = reports.generation;
+        assert_eq!(written_for(document), Some(Shown::Desktop));
+        reports.apart(1, Shown::Lock, 0);
+        let password = reports.generation;
+        assert_eq!(written_for(document), None);
+        assert_eq!(written_for(password), Some(Shown::Lock));
+        // Something behind it.
+        reports.report(1, field(6));
+        assert_eq!(reports.generation, password);
+        reports.apart(1, Shown::Desktop, 0);
+        assert_eq!(written_for(password), None);
+        reports.report(1, field(6));
+        assert_eq!(written_for(reports.generation), Some(Shown::Desktop));
+    }
 
     #[test]
     fn only_the_current_watcher_reports() {

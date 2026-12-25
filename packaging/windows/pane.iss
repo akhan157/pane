@@ -100,8 +100,8 @@ begin
     Log(Command + ' failed: ' + StringJoin(#13#10, Output.StdErr));
     SuppressibleMsgBox('The lock screen of this PC will not be visible on your phone. Everything else works.' + #13#10#13#10 + StringJoin(#13#10, Output.StdErr), mbInformation, MB_OK, IDOK);
   end;
-  if not WizardIsTaskSelected('prompts') and RegQueryStringValue(HKLM64, 'SOFTWARE\Pane', 'AnswerPrompts', Prompts) and (Prompts = '1') then
-    SuppressibleMsgBox('Administrator prompts can still be answered with Pane. You chose otherwise, but that could not be saved. Uninstall Pane to end it.', mbError, MB_OK, IDOK);
+  if not WizardIsTaskSelected('prompts') and RegValueExists(HKLM64, 'SOFTWARE\Pane', 'AnswerPrompts') and not (RegQueryStringValue(HKLM64, 'SOFTWARE\Pane', 'AnswerPrompts', Prompts) and (Prompts = '0')) then
+    SuppressibleMsgBox('It may still be possible to answer administrator prompts with Pane. You chose otherwise, but that could not be saved. Uninstall Pane to end it.', mbError, MB_OK, IDOK);
   Command := 'screen-remove';
   if WizardIsTaskSelected('screen') then begin
     Command := 'screen-install';

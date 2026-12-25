@@ -685,7 +685,7 @@ impl InputBackend {
     }
 
     /// Types `text` by keystroke, in any script.
-    pub fn type_text(&mut self, text: &str) -> Result<(), InputError> {
+    pub fn type_text(&mut self, text: &str, _generation: u32) -> Result<(), InputError> {
         match self {
             Self::Compositor(w) => w.type_text(text),
             Self::Uinput { input, .. } if text.chars().all(|c| ascii_to_evdev(c).is_some()) => {
@@ -711,6 +711,7 @@ impl InputBackend {
         &mut self,
         before_chars: u32,
         after_chars: u32,
+        _generation: u32,
     ) -> Result<(), InputError> {
         match self {
             Self::Uinput { input, .. } => input.delete_surrounding(before_chars, after_chars),

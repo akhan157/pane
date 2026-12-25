@@ -33,6 +33,8 @@ pub enum Desk {
     User = 0,
     /// The one for the password and for prompts.
     Apart = 1,
+    /// The same, but only while the page for the password is in front: never a prompt.
+    SignIn = 2,
 }
 
 const MOUSE_FLAGS: u32 = MOUSEEVENTF_MOVE.0
@@ -85,6 +87,7 @@ pub fn head([a, b, desk]: [u8; HEAD]) -> Option<(Desk, usize)> {
     let desk = match desk {
         0 => Desk::User,
         1 => Desk::Apart,
+        2 => Desk::SignIn,
         _ => return None,
     };
     (1..=MOST).contains(&count).then_some((desk, count * LEN))
@@ -286,7 +289,7 @@ mod tests {
     #[test]
     fn nonsense_is_refused() {
         assert_eq!(head([0, 0, 0]), None);
-        assert_eq!(head([1, 0, 2]), None);
+        assert_eq!(head([1, 0, 3]), None);
         let [a, b] = (MOST as u16 + 1).to_le_bytes();
         assert_eq!(head([a, b, 0]), None);
         assert!(unpack(&[0; LEN - 1]).is_none());

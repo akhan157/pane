@@ -193,7 +193,9 @@ pub fn delete(name: PCWSTR) -> Result<()> {
         Err(err) if is_missing(&err) => return Ok(()),
         other => other?,
     };
-    let _ = stop(&service);
+    // Marked in any case, so that at least nobody can start it again.
+    let stopped = stop(&service);
     // SAFETY: the service is open.
-    unsafe { DeleteService(service.0) }.context("remove the service")
+    unsafe { DeleteService(service.0) }.context("remove the service")?;
+    stopped
 }
