@@ -1,6 +1,7 @@
 //! Texts in the registry.
 
 use anyhow::Result;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Registry::{
     HKEY, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
@@ -28,7 +29,7 @@ pub fn read(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<String> {
         .then(|| String::from_utf16_lossy(&text[..len]))
 }
 
-/// `None` removes it.
+/// `None` removes it, and is fine if it is not there.
 pub fn write(root: HKEY, key: PCWSTR, name: PCWSTR, value: Option<&str>) -> Result<()> {
     // SAFETY: the size is that of the text with its zero.
     unsafe {
@@ -39,9 +40,10 @@ pub fn write(root: HKEY, key: PCWSTR, name: PCWSTR, value: Option<&str>) -> Resu
                 let data = Some(text.as_ptr().cast());
                 RegSetKeyValueW(root, key, name, REG_SZ.0, data, size).ok()?;
             }
-            None => {
-                let _ = RegDeleteKeyValueW(root, key, name);
-            }
+            None => match RegDeleteKeyValueW(root, key, name) {
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => {}
+                other => other.ok()?,
+            },
         }
     }
     Ok(())

@@ -16,12 +16,13 @@
 
 mod client;
 mod helper;
+mod pipe;
 pub mod registry;
 mod server;
 pub mod service;
 mod wire;
 
-pub use client::{Hands, Picture, Shown, View, is_apart, needs_hands, shown, watch};
+pub use client::{Hands, Picture, Shown, View, is_above, is_apart, shown, watch};
 pub use helper::run as help;
 pub use server::{install, remove, serve};
-pub use wire::is_release;
+pub use wire::{Desk, Held};

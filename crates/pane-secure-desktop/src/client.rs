@@ -1,20 +1,22 @@
 //! The daemon's side: notices when its own reach ends, and asks the helper then.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::IntoRawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HWND, POINT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
-use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION};
 use windows::Win32::System::Memory::{
     FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
 };
@@ -30,11 +32,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint,
 };
 
-use crate::server::{Handle, SERVICE, prompts_allowed};
+use crate::pipe::{Handle, Pipe};
+use crate::server::{SERVICE, prompts_allowed};
 use crate::service;
-use crate::wire::{self, LOOK_LEN, Look, State};
+use crate::wire::{self, Desk, LOOK_LEN, Look, State};
 
+/// Until the service has started and answers.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// Until the helper has started, or done what it was asked.
+const ANSWER: Duration = Duration::from_secs(2);
 /// After it did not work.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While Windows locks, the page for the password is there for a moment before the clock is.
@@ -54,37 +60,47 @@ pub fn is_apart() -> bool {
     }
 }
 
-fn connect(kind: u8) -> Result<File> {
+/// Asks the service for a helper. Gives up as soon as `stop` is set, if there is one.
+fn connect(kind: u8, stop: Option<Arc<AtomicBool>>) -> Result<Pipe> {
     let deadline = Instant::now() + PATIENCE;
-    let mut pipe = loop {
+    let pipe = loop {
         let opened = OpenOptions::new()
             .access_mode(wire::PIPE_RIGHTS)
-            // Whoever is at the other end may not act as this user.
+            .custom_flags(FILE_FLAG_OVERLAPPED.0)
+            // Whoever is at the other end may ask who this is, but not act as this user.
             .security_qos_flags(SECURITY_IDENTIFICATION.0)
             .open(wire::PIPE);
-        let err = match opened {
-            Ok(pipe) => break pipe,
-            Err(err) => err,
-        };
-        let is = |code: u32| err.raw_os_error() == Some(code as i32);
-        if is(ERROR_FILE_NOT_FOUND.0) {
-            service::start(SERVICE).context("Pane's service for the lock screen is missing")?;
-        } else if !is(ERROR_PIPE_BUSY.0) {
-            return Err(err.into());
+        match opened {
+            Ok(pipe) => {
+                let pipe = Handle(HANDLE(pipe.into_raw_handle()));
+                // Passwords go through here, so it has to be the service and not a program with the
+                // same name.
+                let mut owner = 0;
+                // SAFETY: a plain query.
+                unsafe { GetNamedPipeServerProcessId(pipe.0, &mut owner)? };
+                match service::process(SERVICE)? {
+                    Some(service) if service == owner => break pipe,
+                    Some(_) => bail!("another program pretends to be Pane's service"),
+                    // It is just starting or ending.
+                    None => {}
+                }
+            }
+            Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
+                service::start(SERVICE).context("Pane's service for the lock screen is missing")?;
+            }
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {}
+            Err(err) => return Err(err.into()),
         }
         if Instant::now() > deadline {
             bail!("Pane's service for the lock screen does not answer");
         }
-        std::thread::sleep(Duration::from_millis(10));
+        if stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            bail!("not needed any more");
+        }
+        thread::sleep(Duration::from_millis(10));
     };
-    // Passwords go through here, so it has to be the service and not a program with the same name.
-    let mut owner = 0;
-    // SAFETY: a plain query.
-    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut owner)? };
-    if owner == 0 || owner != service::process(SERVICE)? {
-        bail!("another program pretends to be Pane's service");
-    }
-    pipe.write_all(&[kind])?;
+    let pipe = Pipe::new(pipe, stop)?;
+    pipe.write(&[kind], ANSWER)?;
     Ok(pipe)
 }
 
@@ -145,7 +161,7 @@ fn tell(shown: Shown) {
 
 /// Shows a part of the desktop that is out of reach.
 pub struct View {
-    pipe: File,
+    pipe: Pipe,
     pixels: MEMORY_MAPPED_VIEW_ADDRESS,
     stride: usize,
     size: usize,
@@ -159,6 +175,8 @@ unsafe impl Send for View {}
 
 #[derive(Debug)]
 pub struct Picture<'a> {
+    /// Whether this is what is there now. While the desktop changes it is not known.
+    pub seen: bool,
     pub pixels: &'a [u8],
     pub stride: usize,
     /// Rows that changed: the first, and the one after the last.
@@ -168,15 +186,20 @@ pub struct Picture<'a> {
 }
 
 impl View {
-    pub fn open(x: i32, y: i32, width: u32, height: u32) -> Result<Self> {
-        let mut pipe = connect(wire::EYES)?;
+    /// Once `stop` is set, this and every later call ends early.
+    pub fn open(
+        [x, y]: [i32; 2],
+        [width, height]: [u32; 2],
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let pipe = connect(wire::EYES, Some(stop))?;
         let mut place = Vec::with_capacity(16);
         for n in [x, y, width as i32, height as i32] {
             place.extend(n.to_le_bytes());
         }
-        pipe.write_all(&place)?;
+        pipe.write(&place, ANSWER)?;
         let mut section = [0; 8];
-        pipe.read_exact(&mut section)?;
+        pipe.read(&mut section, ANSWER)?;
         let section = Handle(HANDLE(u64::from_le_bytes(section) as usize as *mut _));
         let stride = width as usize * 4;
         let size = stride * height as usize;
@@ -197,9 +220,9 @@ impl View {
 
     /// What it looks like now, or `None` when the user's own desktop is back.
     pub fn look(&mut self) -> Result<Option<Picture<'_>>> {
-        self.pipe.write_all(&[1])?;
+        self.pipe.write(&[1], ANSWER)?;
         let mut answer = [0; LOOK_LEN];
-        self.pipe.read_exact(&mut answer)?;
+        self.pipe.read(&mut answer, ANSWER)?;
         let look = Look::unpack(&answer).context("not an answer")?;
         if self.state.0 != look.state {
             self.state = (look.state, Instant::now());
@@ -211,6 +234,7 @@ impl View {
             State::Locked => {}
         }
         Ok((look.state != State::Gone).then(|| Picture {
+            seen: look.seen,
             // SAFETY: mapped until drop. The helper only writes while it answers.
             pixels: unsafe {
                 std::slice::from_raw_parts(self.pixels.Value.cast::<u8>(), self.size)
@@ -256,38 +280,38 @@ fn level(process: HANDLE) -> Option<u32> {
 }
 
 /// Whether `window` belongs to a program that ignores input from this one.
-fn is_above(window: HWND) -> bool {
+fn belongs_above(window: HWND) -> bool {
     static OWN: OnceLock<Option<u32>> = OnceLock::new();
     // The same window is asked about for every key.
-    static LAST: Mutex<Option<(isize, bool)>> = Mutex::new(None);
-    if window.is_invalid() {
+    static LAST: Mutex<Option<(isize, u32, bool)>> = Mutex::new(None);
+    let mut process = 0;
+    // SAFETY: a plain query.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    if process == 0 {
+        // There is none, or it has just closed.
         return false;
     }
     let id = window.0 as isize;
     let last = *LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, above)) = last.filter(|l| l.0 == id) {
+    if let Some((.., above)) = last.filter(|l| (l.0, l.1) == (id, process)) {
         return above;
     }
     // SAFETY: plain queries.
     let above = unsafe {
         let own = *OWN.get_or_init(|| level(GetCurrentProcess()));
-        let mut process = 0;
-        GetWindowThreadProcessId(window, Some(&mut process));
         let theirs = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process)
             .map(Handle)
             .ok()
             .and_then(|process| level(process.0));
         theirs.is_none_or(|theirs| own.is_some_and(|own| theirs > own))
     };
-    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, above));
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, process, above));
     above
 }
 
-/// Whether input has to go through [`Hands`] now. `click` if it is for what is under the pointer.
-pub fn needs_hands(click: bool) -> bool {
-    if is_apart() {
-        return true;
-    }
+/// Whether input on the user's desktop has to go through [`Hands`] now, and may. `click` if it is for
+/// what is under the pointer.
+pub fn is_above(click: bool) -> bool {
     static PROMPTS: OnceLock<bool> = OnceLock::new();
     if !*PROMPTS.get_or_init(prompts_allowed) {
         return false;
@@ -295,47 +319,83 @@ pub fn needs_hands(click: bool) -> bool {
     // SAFETY: plain queries.
     unsafe {
         let mut at = POINT::default();
-        is_above(GetForegroundWindow())
-            || click && GetCursorPos(&mut at).is_ok() && is_above(WindowFromPoint(at))
+        belongs_above(GetForegroundWindow())
+            || click && GetCursorPos(&mut at).is_ok() && belongs_above(WindowFromPoint(at))
     }
 }
 
-/// Presses keys and buttons out of reach.
+/// Input that waited for longer than this is not what the user wants any more.
+const STALE: Duration = Duration::from_millis(1500);
+/// The helper ends when nothing was pressed for so long.
+const REST: Duration = Duration::from_secs(30);
+/// Long texts are many inputs.
+const QUEUE: usize = 1024;
+
+/// What was packed, and when.
+type Batch = (Instant, Vec<u8>);
+
+/// Presses keys and buttons out of reach. That may take a moment, so it has its own thread.
 #[derive(Default)]
 pub struct Hands {
-    pipe: Option<File>,
-    failed: Option<Instant>,
+    queue: Option<SyncSender<Batch>>,
 }
 
 impl Hands {
-    /// Returns whether it was passed on. The helper may still not be allowed to do it.
-    pub fn send(&mut self, inputs: &[INPUT]) -> bool {
-        if self.pipe.is_none() {
-            if self.failed.is_some_and(|at| at.elapsed() < PAUSE) {
+    /// Returns whether it is passed on. The helper drops what it may not do, and what does not belong
+    /// to the desktop that is in front by then.
+    pub fn send(&mut self, desk: Desk, inputs: &[INPUT]) -> bool {
+        if self.queue.is_none() {
+            let (queue, batches) = sync_channel(QUEUE);
+            let carrier = thread::Builder::new().name("pane-hands".into());
+            if let Err(err) = carrier.spawn(move || carry(&batches)) {
+                warn!("Cannot reach other desktops: {err}");
                 return false;
             }
-            match connect(wire::HANDS) {
+            self.queue = Some(queue);
+        }
+        let Some(queue) = &self.queue else {
+            return false;
+        };
+        let now = Instant::now();
+        inputs
+            .chunks(wire::MOST)
+            .all(|some| queue.try_send((now, wire::pack(desk, some))).is_ok())
+    }
+}
+
+/// Hands inputs over in their order until nobody can send any more.
+fn carry(batches: &Receiver<Batch>) {
+    let mut helper: Option<Pipe> = None;
+    let mut failed: Option<Instant> = None;
+    loop {
+        let (at, batch) = match batches.recv_timeout(REST) {
+            Ok(batch) => batch,
+            Err(RecvTimeoutError::Timeout) => {
+                helper = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if helper.is_none() && failed.is_none_or(|at| at.elapsed() > PAUSE) {
+            match connect(wire::HANDS, None) {
                 Ok(pipe) => {
                     info!("Keys go to a desktop or program that is out of reach");
-                    self.pipe = Some(pipe);
+                    helper = Some(pipe);
                 }
                 Err(err) => {
                     warn!("The lock screen and administrator prompts are out of reach: {err:#}");
-                    self.failed = Some(Instant::now());
-                    return false;
+                    failed = Some(Instant::now());
                 }
             }
         }
-        let Some(pipe) = &mut self.pipe else {
-            return false;
-        };
-        for some in inputs.chunks(wire::MOST) {
-            if let Err(err) = pipe.write_all(&wire::pack(some)) {
-                debug!("The helper is gone: {err}");
-                self.pipe = None;
-                return false;
-            }
+        if at.elapsed() > STALE {
+            continue;
         }
-        true
+        if let Some(pipe) = &helper
+            && let Err(err) = pipe.write(&batch, ANSWER)
+        {
+            warn!("The helper for keys is gone: {err:#}");
+            helper = None;
+        }
     }
 }

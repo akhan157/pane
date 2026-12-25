@@ -403,9 +403,12 @@ impl Capture {
             }
             Err(err) => return Err(err).context("show the screen of this PC"),
         };
+        let stop = Arc::new(AtomicBool::new(false));
         let mut view = match &duplication {
             Some(_) => None,
-            None => Some(open_view(output).context("The PC is locked. Unlock it there first.")?),
+            None => {
+                Some(open_view(output, &stop).context("The PC is locked. Unlock it there first.")?)
+            }
         };
         // Not known before the desktop is there.
         let mut known = duplication.as_ref().map(|d| (d.mode, d.turn));
@@ -438,7 +441,6 @@ impl Capture {
             locked = view.is_some(),
             "Showing a monitor"
         );
-        let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let output = output.clone();
         let thread = thread::Builder::new()
@@ -466,14 +468,19 @@ impl Capture {
                         if is_apart() {
                             let result = match view.take() {
                                 Some(view) => Ok(view),
-                                None => open_view(&output),
+                                None => open_view(&output, &stopped),
                             }
                             .and_then(|view| {
                                 show_apart(view, rect, &stopped, &mut seq, &mut on_frame)
                             });
-                            if let Err(err) = result {
-                                debug!("The desktop in front cannot be shown: {err:#}");
-                                thread::sleep(RETRY);
+                            match result {
+                                Err(err) if !stopped.load(Ordering::SeqCst) => {
+                                    warn!("The desktop in front cannot be shown: {err:#}");
+                                    thread::sleep(RETRY);
+                                }
+                                // Someone else uses the PC now, and nothing can be seen.
+                                Ok(()) if is_apart() => thread::sleep(RETRY),
+                                _ => {}
                             }
                             continue;
                         }
@@ -516,9 +523,9 @@ impl Drop for Capture {
     }
 }
 
-fn open_view(output: &Output) -> Result<View> {
+fn open_view(output: &Output, stop: &Arc<AtomicBool>) -> Result<View> {
     let r = output.rect;
-    View::open(r.x, r.y, r.width, r.height)
+    View::open([r.x, r.y], [r.width, r.height], stop.clone())
 }
 
 fn refresh_mhz(output: &Output) -> u32 {
@@ -555,6 +562,11 @@ fn show_apart(
         let Some(picture) = view.look()? else {
             return Ok(());
         };
+        if !picture.seen {
+            // What is there is from before, or nothing yet.
+            thread::sleep(LOOK);
+            continue;
+        }
         let rows = if first {
             (0, rect.height)
         } else {

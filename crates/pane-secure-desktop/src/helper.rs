@@ -2,15 +2,17 @@
 //! ends with it.
 
 use std::ffi::c_void;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::windows::io::FromRawHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    DUPLICATE_HANDLE_OPTIONS, DuplicateHandle, GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE,
+    DUPLICATE_CLOSE_SOURCE, DUPLICATE_HANDLE_OPTIONS, DUPLICATE_SAME_ACCESS, DuplicateHandle,
+    GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
 };
@@ -18,37 +20,66 @@ use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::StationsAndDesktops::*;
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetSystemMetrics, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN,
+    CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetForegroundWindow, GetSystemMetrics,
+    GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
 };
 use windows::core::PWSTR;
 
-use crate::server::{Handle, prompts_allowed};
-use crate::wire::{self, LARGEST, Look, State};
+use crate::pipe::{Handle, Pipe};
+use crate::server::{image, prompts_allowed};
+use crate::wire::{self, Desk, HEAD, Held, LARGEST, Look, State};
 
-/// Started by the service, with its connection and the process at the other end.
+/// A connection that is not used for so long is given up. The daemon does so earlier.
+const HANDS_IDLE: Duration = Duration::from_secs(60);
+const EYES_IDLE: Duration = Duration::from_secs(20);
+/// For what the other end does at once.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// While the desktop changes there is no picture. For longer than this, something is wrong.
+const BLIND: Duration = Duration::from_secs(3);
+
+/// Started by the service: its process, its handles of the connection and of the daemon, and what the
+/// daemon wants.
 pub fn run(args: &[String]) -> Result<()> {
-    let number = |i: usize| -> Result<HANDLE> {
+    let number = |i: usize| -> Result<usize> {
         let text = args.get(i).context("only the service can start this")?;
-        Ok(HANDLE(text.parse::<usize>()? as *mut c_void))
+        Ok(text.parse()?)
     };
-    let (pipe, daemon) = (number(0)?, Handle(number(1)?));
-    // SAFETY: the service made this one for us.
-    let mut pipe = unsafe { File::from_raw_handle(pipe.0) };
-    // SAFETY: only changes what this process is told.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut kind = [0];
-    pipe.read_exact(&mut kind)?;
+    // SAFETY: only changes what this process is told, and where it looks for code.
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    // SAFETY: the service keeps both open as long as this process runs.
+    let (pipe, daemon) = unsafe {
+        let service = Handle(OpenProcess(PROCESS_DUP_HANDLE, false, number(0)? as u32)?);
+        let take = |theirs: usize| -> Result<Handle> {
+            let mut own = HANDLE::default();
+            DuplicateHandle(
+                service.0,
+                HANDLE(theirs as *mut c_void),
+                GetCurrentProcess(),
+                &mut own,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )?;
+            Ok(Handle(own))
+        };
+        (take(number(1)?)?, take(number(2)?)?)
+    };
+    let pipe = Pipe::new(pipe, None)?;
     // Both end when the daemon closes the connection or is gone.
-    match kind[0] {
-        wire::HANDS => press(&mut pipe),
-        wire::EYES => look(&mut pipe, &daemon),
+    match u8::try_from(number(3)?)? {
+        wire::HANDS => press(&pipe),
+        wire::EYES => look(&pipe, &daemon),
         _ => bail!("not a request"),
     }
 }
@@ -123,29 +154,93 @@ fn locked() -> bool {
 
 // ---- Keys and buttons ----
 
-fn press(pipe: &mut File) -> Result<()> {
+fn press(pipe: &Pipe) -> Result<()> {
     let prompts = prompts_allowed();
     let mut front = Front::default();
-    loop {
-        let mut count = [0; 2];
-        pipe.read_exact(&mut count)?;
-        let mut data = vec![0; wire::length(count).context("not a number of inputs")?];
-        pipe.read_exact(&mut data)?;
-        let inputs = wire::unpack(&data).context("not an input")?;
-        // Asked every time, as both may change between one key and the next. If the desktop changes
-        // after this, Windows refuses the input.
-        if front.follow().is_ok() && may_press(&front.name, prompts, locked()) {
-            // SAFETY: the size is that of the elements.
-            unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let mut held = Held::default();
+    let ended = loop {
+        let next = || -> Result<(Desk, Vec<INPUT>)> {
+            let mut head = [0; HEAD];
+            pipe.read(&mut head, HANDS_IDLE)?;
+            let (desk, len) = wire::head(head).context("not a number of inputs")?;
+            let mut data = vec![0; len];
+            pipe.read(&mut data, PATIENCE)?;
+            Ok((desk, wire::unpack(&data).context("not an input")?))
+        };
+        match next() {
+            Ok((desk, inputs)) => pass(&mut front, desk, prompts, &mut held, &inputs),
+            Err(err) => break err,
+        }
+    };
+    // Nobody else would let go of them.
+    let ups = held.release();
+    if !ups.is_empty() {
+        for desk in [Desk::Apart, Desk::User] {
+            pass(&mut front, desk, prompts, &mut held, &ups);
         }
     }
+    Err(ended)
+}
+
+fn pass(front: &mut Front, desk: Desk, prompts: bool, held: &mut Held, inputs: &[INPUT]) {
+    // Asked every time, as all of it may change between one key and the next. If the desktop changes
+    // after this, Windows refuses the input.
+    if front.follow().is_err() {
+        return;
+    }
+    let signing_in = || locked() && front_is_sign_in();
+    let mut inputs = inputs.to_vec();
+    match may_press(&front.name, desk, prompts, signing_in) {
+        May::Nothing => return,
+        May::Move => inputs.retain(wire::is_move),
+        May::All => {}
+    }
+    if inputs.is_empty() {
+        return;
+    }
+    // SAFETY: the size is that of the elements.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    held.note(&inputs[..(sent as usize).min(inputs.len())]);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum May {
+    Nothing,
+    Move,
+    All,
 }
 
 /// While only the clock is shown the PC is locked too, but that is on the user's own desktop, which the
 /// daemon reaches by itself.
-fn may_press(desktop: &str, prompts: bool, locked: bool) -> bool {
-    let is = |name: &str| desktop.eq_ignore_ascii_case(name);
-    prompts || !is("Default") && (locked || is("Screen-saver"))
+fn may_press(front: &str, meant: Desk, prompts: bool, signing_in: impl FnOnce() -> bool) -> May {
+    let is = |name: &str| front.eq_ignore_ascii_case(name);
+    if is("Default") != (meant == Desk::User) {
+        return May::Nothing;
+    }
+    if prompts || is("Winlogon") && signing_in() {
+        return May::All;
+    }
+    // Any program may make a desktop with this name and put a prompt there. Moving the pointer is all
+    // it takes to end a real one.
+    if is("Screen-saver") {
+        return May::Move;
+    }
+    May::Nothing
+}
+
+/// Whether the page for the password has the keyboard. Prompts use the same desktop, and may come up
+/// in the moment the PC is unlocked.
+fn front_is_sign_in() -> bool {
+    let mut id = 0;
+    // SAFETY: plain queries.
+    let process = unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).map(Handle)
+    };
+    // Only the system can open windows there, so the name says enough.
+    process.is_ok_and(|process| {
+        image(&process).is_ok_and(|path| path.to_ascii_lowercase().ends_with(r"\logonui.exe"))
+    })
 }
 
 // ---- The picture ----
@@ -176,6 +271,9 @@ impl Copier {
         // SAFETY: undone on drop.
         unsafe {
             let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                bail!("no place to draw");
+            }
             let made = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut pixels, None, 0);
             let bitmap = match made {
                 Ok(bitmap) => bitmap,
@@ -216,9 +314,9 @@ impl Drop for Copier {
     }
 }
 
-fn look(pipe: &mut File, daemon: &Handle) -> Result<()> {
+fn look(pipe: &Pipe, daemon: &Handle) -> Result<()> {
     let mut place = [0; 16];
-    pipe.read_exact(&mut place)?;
+    pipe.read(&mut place, PATIENCE)?;
     let n = |i: usize| i32::from_le_bytes(place[i * 4..][..4].try_into().unwrap());
     let area @ [_, _, width, height] = [n(0), n(1), n(2), n(3)];
     // SAFETY: only reads settings.
@@ -258,16 +356,30 @@ fn look(pipe: &mut File, daemon: &Handle) -> Result<()> {
             false,
             DUPLICATE_HANDLE_OPTIONS(0),
         )?;
-        pipe.write_all(&(theirs.0 as u64).to_le_bytes())?;
+        if let Err(err) = pipe.write(&(theirs.0 as u64).to_le_bytes(), PATIENCE) {
+            // It would never hear of it.
+            let close = DUPLICATE_CLOSE_SOURCE;
+            let _ = DuplicateHandle(
+                daemon.0,
+                theirs,
+                HANDLE::default(),
+                std::ptr::null_mut(),
+                0,
+                false,
+                close,
+            );
+            return Err(err);
+        }
         std::slice::from_raw_parts_mut(view.Value.cast::<u8>(), size)
     };
     let copier = Copier::new(width, height)?;
     // SAFETY: the bitmap has that size, and is only written to by `copy`.
     let fresh = || unsafe { std::slice::from_raw_parts(copier.pixels, size) };
     let mut front = Front::default();
+    let mut seen_at = Instant::now();
     loop {
         // The daemon reads the picture until it asks for the next one.
-        pipe.read_exact(&mut [0])?;
+        pipe.read(&mut [0], EYES_IDLE)?;
         let apart = front.follow().is_ok() && !front.is("Default");
         let mut now = Look {
             state: match (apart, apart && locked()) {
@@ -275,15 +387,22 @@ fn look(pipe: &mut File, daemon: &Handle) -> Result<()> {
                 (_, true) => State::Locked,
                 _ => State::Prompt,
             },
+            seen: false,
             rows: (0, 0),
             pointer: None,
         };
-        // Fails while the desktop changes. The next one is right again.
         if apart && copier.copy(area).is_ok() {
+            now.seen = true;
             now.rows = update(shared, fresh(), stride);
-            now.pointer = pointer().map(|(x, y)| (x - area[0], y - area[1]));
+            now.pointer =
+                pointer().map(|(x, y)| (x.saturating_sub(area[0]), y.saturating_sub(area[1])));
         }
-        pipe.write_all(&now.pack())?;
+        if now.seen || !apart {
+            seen_at = Instant::now();
+        } else if seen_at.elapsed() > BLIND {
+            bail!("no picture of the desktop in front");
+        }
+        pipe.write(&now.pack(), PATIENCE)?;
     }
 }
 
@@ -323,11 +442,21 @@ mod tests {
 
     #[test]
     fn presses_only_where_it_may() {
-        assert!(may_press("Winlogon", false, true));
-        assert!(!may_press("Winlogon", false, false), "a prompt");
-        assert!(!may_press("Default", false, true), "the clock");
-        assert!(!may_press("Default", false, false));
-        assert!(may_press("Winlogon", true, false) && may_press("Default", true, false));
+        use Desk::{Apart, User};
+        let off = |front, meant, signing_in| may_press(front, meant, false, || signing_in);
+        assert_eq!(off("Winlogon", Apart, true), May::All);
+        assert_eq!(off("Winlogon", Apart, false), May::Nothing, "a prompt");
+        assert_eq!(off("Default", User, true), May::Nothing, "the clock");
+        assert_eq!(off("Default", User, false), May::Nothing);
+        for signing_in in [true, false] {
+            assert_eq!(off("Screen-saver", Apart, signing_in), May::Move);
+            assert_eq!(off("My own", Apart, signing_in), May::Nothing);
+        }
+        let on = |front, meant| may_press(front, meant, true, || false);
+        assert_eq!(on("Winlogon", Apart), May::All);
+        assert_eq!(on("Default", User), May::All);
+        assert_eq!(on("Default", Apart), May::Nothing, "too late");
+        assert_eq!(on("Winlogon", User), May::Nothing);
     }
 
     #[test]

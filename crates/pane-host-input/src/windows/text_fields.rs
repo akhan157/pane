@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::thread;
 
 use pane_proto::{ControlMessage, InputPurpose};
-use pane_secure_desktop::Shown;
+use pane_secure_desktop::{Shown, is_apart};
 use tracing::{debug, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -69,9 +69,31 @@ impl TextFields {
         }
     }
 
-    /// Text is always typed.
-    pub async fn deliver(&self, _: &ControlMessage) -> bool {
-        false
+    /// Text is always typed. Only what was written for a desktop that is gone counts as dealt with: the
+    /// rest of a password must not end up in a program because the PC was just unlocked.
+    pub async fn deliver(&self, msg: &ControlMessage) -> bool {
+        let (ControlMessage::ImeCommit {
+            focus_generation, ..
+        }
+        | ControlMessage::ImePreedit {
+            focus_generation, ..
+        }
+        | ControlMessage::ImeDeleteSurrounding {
+            focus_generation, ..
+        }) = msg
+        else {
+            return false;
+        };
+        // It takes a moment until the change is noticed.
+        let leaving = pane_secure_desktop::shown() != Shown::Desktop && !is_apart();
+        let late = self
+            .reports
+            .as_ref()
+            .is_some_and(|reports| lock(reports).is_late(*focus_generation));
+        if leaving || late {
+            debug!("Text for a desktop that is gone");
+        }
+        leaving || late
     }
 
     /// Fields are reported as long as the result is kept.
@@ -90,6 +112,8 @@ impl Watcher {
         let number = {
             let mut reports = lock(reports);
             reports.watcher += 1;
+            // Another device may be there now, or the same one with a number from long ago.
+            reports.tell(None, InputPurpose::Normal);
             reports.watcher
         };
         let (ready, thread) = mpsc::channel();
@@ -235,6 +259,8 @@ struct Reports {
     /// The only one that may report.
     watcher: u32,
     generation: u32,
+    /// The first one since another desktop is in front.
+    desktop_since: u32,
     /// Which field has the focus (consoles are all the same), and what it takes.
     field: Option<(FieldId, InputPurpose)>,
 }
@@ -247,24 +273,34 @@ impl Reports {
             on_focus,
             watcher: 0,
             generation: 0,
+            desktop_since: 0,
             field: None,
         }
     }
 
-    /// The password page has one field, which has the focus. Of prompts only some have one.
+    /// The password page has one field, which has the focus. Of prompts only some have one, but if one
+    /// has, it is for a password.
     fn apart(&mut self, watcher: u32, shown: Shown, thread: u32) {
+        if self.watcher != watcher {
+            return;
+        }
         match shown {
-            Shown::Lock => self.report(watcher, Some((vec![-1], InputPurpose::Password))),
-            Shown::Prompt => self.report(watcher, None),
+            Shown::Lock => self.tell(Some(vec![-1]), InputPurpose::Password),
+            Shown::Prompt => self.tell(None, InputPurpose::Password),
             Shown::Desktop => {
-                if self.field.as_ref().is_some_and(|f| f.0 == [-1]) {
-                    self.report(watcher, None);
-                }
+                self.tell(None, InputPurpose::Normal);
                 // Looks again at what has the focus there.
                 // SAFETY: plain message.
                 let _ = unsafe { PostThreadMessageW(thread, WM_TIMER, WPARAM(0), LPARAM(0)) };
             }
         }
+        self.desktop_since = self.generation;
+    }
+
+    /// Whether text that belongs to `generation` was written for another desktop.
+    fn is_late(&self, generation: u32) -> bool {
+        // Counts on from the beginning at some point.
+        (generation.wrapping_sub(self.desktop_since) as i32) < 0
     }
 
     fn report(&mut self, watcher: u32, field: Option<(FieldId, InputPurpose)>) {
@@ -272,16 +308,23 @@ impl Reports {
         if self.watcher != watcher || self.field == field {
             return;
         }
-        debug!(?field, "Text field");
+        match field {
+            Some((id, purpose)) => self.tell(Some(id), purpose),
+            None => self.tell(None, InputPurpose::Normal),
+        }
+    }
+
+    fn tell(&mut self, field: Option<FieldId>, purpose: InputPurpose) {
+        debug!(?field, ?purpose, "Text field");
         self.generation = self.generation.wrapping_add(1).max(1);
         (self.on_focus)(ControlMessage::FocusState {
             focus_generation: self.generation,
             editable: field.is_some(),
-            purpose: field.as_ref().map_or(InputPurpose::Normal, |f| f.1),
+            purpose,
             caret_rect: None,
             surrounding_text: None,
         });
-        self.field = field;
+        self.field = field.map(|id| (id, purpose));
     }
 }
 
