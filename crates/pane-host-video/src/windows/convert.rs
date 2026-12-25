@@ -38,6 +38,9 @@ impl Nv12 {
     /// odd sizes, one short.
     pub fn update(&mut self, bgrx: &[u8], stride: usize, size: (u32, u32), area: DamageRect) {
         let (src_w, src_h) = (size.0 as usize, size.1 as usize);
+        if src_w == 0 || src_h == 0 || area.width == 0 || area.height == 0 {
+            return;
+        }
         let x0 = area.x as usize & !1;
         let y0 = area.y as usize & !1;
         let x1 = (area.x as usize + area.width as usize)
@@ -46,26 +49,62 @@ impl Nv12 {
         let y1 = (area.y as usize + area.height as usize)
             .next_multiple_of(2)
             .min(self.height);
-        let pixel = |x: usize, y: usize| {
-            let at = y.min(src_h - 1) * stride + x.min(src_w - 1) * 4;
-            [bgrx[at], bgrx[at + 1], bgrx[at + 2]].map(i32::from)
-        };
-        let (lumas, chromas) = self.data.split_at_mut(self.width * self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let width = self.width;
+        let (lumas, chromas) = self.data.split_at_mut(width * self.height);
+        let fast_x1 = x1.min(src_w & !1);
         for y in (y0..y1).step_by(2) {
-            for x in (x0..x1).step_by(2) {
-                let four = [
-                    pixel(x, y),
-                    pixel(x + 1, y),
-                    pixel(x, y + 1),
-                    pixel(x + 1, y + 1),
+            let sy0 = y.min(src_h - 1);
+            let sy1 = (y + 1).min(src_h - 1);
+            let row0 = &bgrx[sy0 * stride..];
+            let row1 = &bgrx[sy1 * stride..];
+            let (luma0, rest) = lumas[y * width..].split_at_mut(width);
+            let luma1 = &mut rest[..width];
+            let chroma_row = &mut chromas[(y / 2) * width..];
+
+            let mut x = x0;
+            while x < fast_x1 {
+                let off = x * 4;
+                let p00 = [row0[off], row0[off + 1], row0[off + 2]].map(i32::from);
+                let p01 = [row0[off + 4], row0[off + 5], row0[off + 6]].map(i32::from);
+                let p10 = [row1[off], row1[off + 1], row1[off + 2]].map(i32::from);
+                let p11 = [row1[off + 4], row1[off + 5], row1[off + 6]].map(i32::from);
+                luma0[x] = luma(p00);
+                luma0[x + 1] = luma(p01);
+                luma1[x] = luma(p10);
+                luma1[x + 1] = luma(p11);
+                let sum = [
+                    p00[0] + p01[0] + p10[0] + p11[0],
+                    p00[1] + p01[1] + p10[1] + p11[1],
+                    p00[2] + p01[2] + p10[2] + p11[2],
                 ];
-                let at = y * self.width + x;
-                lumas[at] = luma(four[0]);
-                lumas[at + 1] = luma(four[1]);
-                lumas[at + self.width] = luma(four[2]);
-                lumas[at + self.width + 1] = luma(four[3]);
-                let sum = [0, 1, 2].map(|c| four.iter().map(|p| p[c]).sum::<i32>());
-                chromas[y / 2 * self.width + x..][..2].copy_from_slice(&chroma(sum));
+                let uv = chroma(sum);
+                chroma_row[x] = uv[0];
+                chroma_row[x + 1] = uv[1];
+                x += 2;
+            }
+            while x < x1 {
+                let sx0 = x.min(src_w - 1) * 4;
+                let sx1 = (x + 1).min(src_w - 1) * 4;
+                let p00 = [row0[sx0], row0[sx0 + 1], row0[sx0 + 2]].map(i32::from);
+                let p01 = [row0[sx1], row0[sx1 + 1], row0[sx1 + 2]].map(i32::from);
+                let p10 = [row1[sx0], row1[sx0 + 1], row1[sx0 + 2]].map(i32::from);
+                let p11 = [row1[sx1], row1[sx1 + 1], row1[sx1 + 2]].map(i32::from);
+                luma0[x] = luma(p00);
+                luma0[x + 1] = luma(p01);
+                luma1[x] = luma(p10);
+                luma1[x + 1] = luma(p11);
+                let sum = [
+                    p00[0] + p01[0] + p10[0] + p11[0],
+                    p00[1] + p01[1] + p10[1] + p11[1],
+                    p00[2] + p01[2] + p10[2] + p11[2],
+                ];
+                let uv = chroma(sum);
+                chroma_row[x] = uv[0];
+                chroma_row[x + 1] = uv[1];
+                x += 2;
             }
         }
     }
@@ -145,33 +184,94 @@ impl Turn {
     }
 }
 
-/// A smaller picture, each pixel the mean of what it covers.
-pub fn shrink(bgrx: &[u8], stride: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+/// Shrinks the part of `bgrx` overlapping `area` into `out` (width `to.0`, tightly packed BGRX),
+/// returning the destination rectangle that was updated.
+pub fn shrink_area(
+    bgrx: &[u8],
+    stride: usize,
+    from: (u32, u32),
+    to: (u32, u32),
+    area: DamageRect,
+    out: &mut [u8],
+) -> DamageRect {
     let (fw, fh, tw, th) = (
         from.0 as usize,
         from.1 as usize,
         to.0 as usize,
         to.1 as usize,
     );
-    let mut out = vec![255; tw * th * 4];
-    for y in 0..th {
-        let rows = y * fh / th..((y + 1) * fh).div_ceil(th).min(fh);
-        for x in 0..tw {
-            let columns = x * fw / tw..((x + 1) * fw).div_ceil(tw).min(fw);
-            let mut sum = [0u32; 3];
-            for row in rows.clone() {
-                for column in columns.clone() {
-                    for (c, sum) in sum.iter_mut().enumerate() {
-                        *sum += u32::from(bgrx[row * stride + column * 4 + c]);
-                    }
+    if fw == 0 || fh == 0 || tw == 0 || th == 0 || area.width == 0 || area.height == 0 {
+        return DamageRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+    }
+    let ax0 = (area.x as usize).min(fw);
+    let ay0 = (area.y as usize).min(fh);
+    let ax1 = (ax0 + area.width as usize).min(fw);
+    let ay1 = (ay0 + area.height as usize).min(fh);
+    if ax0 >= ax1 || ay0 >= ay1 {
+        return DamageRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+    }
+    let dx0 = (ax0 * tw / fw).min(tw);
+    let dy0 = (ay0 * th / fh).min(th);
+    let dx1 = (ax1 * tw).div_ceil(fw).min(tw);
+    let dy1 = (ay1 * th).div_ceil(fh).min(th);
+    for y in dy0..dy1 {
+        let row_start = y * fh / th;
+        let row_end = ((y + 1) * fh).div_ceil(th).min(fh);
+        let row_count = row_end - row_start;
+        let out_row = &mut out[y * tw * 4..(y + 1) * tw * 4];
+        for x in dx0..dx1 {
+            let col_start = x * fw / tw;
+            let col_end = ((x + 1) * fw).div_ceil(tw).min(fw);
+            let mut sum0 = 0u32;
+            let mut sum1 = 0u32;
+            let mut sum2 = 0u32;
+            for row in row_start..row_end {
+                let src_row = &bgrx[row * stride..];
+                for column in col_start..col_end {
+                    let off = column * 4;
+                    sum0 += u32::from(src_row[off]);
+                    sum1 += u32::from(src_row[off + 1]);
+                    sum2 += u32::from(src_row[off + 2]);
                 }
             }
-            let count = (rows.len() * columns.len()) as u32;
-            for (c, sum) in sum.iter().enumerate() {
-                out[(y * tw + x) * 4 + c] = ((sum + count / 2) / count) as u8;
-            }
+            let count = (row_count * (col_end - col_start)) as u32;
+            let half = count / 2;
+            let dst = x * 4;
+            out_row[dst] = ((sum0 + half) / count) as u8;
+            out_row[dst + 1] = ((sum1 + half) / count) as u8;
+            out_row[dst + 2] = ((sum2 + half) / count) as u8;
+            out_row[dst + 3] = 255;
         }
     }
+    DamageRect {
+        x: dx0 as u16,
+        y: dy0 as u16,
+        width: (dx1 - dx0) as u16,
+        height: (dy1 - dy0) as u16,
+    }
+}
+
+/// A smaller picture, each pixel the mean of what it covers.
+#[cfg(test)]
+pub fn shrink(bgrx: &[u8], stride: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let mut out = vec![255; to.0 as usize * to.1 as usize * 4];
+    let all = DamageRect {
+        x: 0,
+        y: 0,
+        width: from.0 as u16,
+        height: from.1 as u16,
+    };
+    shrink_area(bgrx, stride, from, to, all, &mut out);
     out
 }
 
@@ -255,5 +355,50 @@ mod tests {
         let row = [[0u8, 0, 0, 0], [100, 100, 100, 0]].concat().repeat(2);
         let small = shrink(&row.repeat(4), 16, (4, 4), (2, 2));
         assert_eq!(small, [50, 50, 50, 255].repeat(4));
+    }
+
+    #[test]
+    fn shrinking_one_changed_area_matches_a_whole_shrink() {
+        for (from, to, area) in [
+            ((16, 12), (8, 6), rect(5, 3, 4, 3)),
+            ((15, 11), (10, 8), rect(3, 2, 5, 4)),
+        ] {
+            let stride = from.0 as usize * 4;
+            let mut src: Vec<u8> = (0..(from.0 * from.1 * 4) as usize)
+                .map(|i| (i.wrapping_mul(29) % 251) as u8)
+                .collect();
+            let mut full_scaled = shrink(&src, stride, from, to);
+            let mut inc_nv12 = Nv12::new(to.0, to.1);
+            inc_nv12.update(
+                &full_scaled,
+                to.0 as usize * 4,
+                to,
+                rect(0, 0, to.0 as u16, to.1 as u16),
+            );
+
+            // Mutate only `area` in `src`.
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    let off = y as usize * stride + x as usize * 4;
+                    src[off] ^= 0x5a;
+                    src[off + 1] = src[off + 1].wrapping_add(73);
+                    src[off + 2] ^= 0xa5;
+                }
+            }
+
+            let dst = shrink_area(&src, stride, from, to, area, &mut full_scaled);
+            inc_nv12.update(&full_scaled, to.0 as usize * 4, to, dst);
+
+            let expected_scaled = shrink(&src, stride, from, to);
+            let mut expected_nv12 = Nv12::new(to.0, to.1);
+            expected_nv12.update(
+                &expected_scaled,
+                to.0 as usize * 4,
+                to,
+                rect(0, 0, to.0 as u16, to.1 as u16),
+            );
+            assert_eq!(full_scaled, expected_scaled, "{from:?} -> {to:?}");
+            assert_eq!(inc_nv12.data, expected_nv12.data, "{from:?} -> {to:?}");
+        }
     }
 }
