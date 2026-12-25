@@ -147,6 +147,13 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
+    let settings_dir = config_dir
+        .clone()
+        .or_else(|| Some(system::config_home()?.join("pane")))
+        .context("no home directory")?;
+    #[cfg(target_os = "linux")]
+    system::announce_icon(&settings_dir);
+
     let activation = Rc::new(RefCell::new(activation_token));
     let token = Rc::clone(&activation);
     slint::BackendSelector::new()
@@ -174,10 +181,6 @@ fn main() -> Result<()> {
     app.connect_callbacks();
     APP.set(Some(Rc::clone(&app)));
 
-    let settings_dir = config_dir
-        .clone()
-        .or_else(|| Some(system::config_home()?.join("pane")))
-        .context("no home directory")?;
     let (updates, choose) = Updates::new(&settings_dir, config_dir.is_none());
     app.window.set_tell_updates(*choose.borrow());
     app.window.on_set_tell_updates(move |on| {

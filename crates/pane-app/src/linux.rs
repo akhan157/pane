@@ -79,6 +79,27 @@ pub async fn tray_ready() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Plasma only finds icons installed after it started once it is told to look again, and a window
+/// opened before that keeps an empty place in the taskbar. Done once for every version.
+pub fn announce_icon(settings: &Path) {
+    let told = settings.join("icon-announced");
+    let version = env!("CARGO_PKG_VERSION");
+    if std::fs::read_to_string(&told).is_ok_and(|of| of == version) {
+        return;
+    }
+    let sent = std::process::Command::new("busctl")
+        .args(["--user", "emit", "/KIconLoader", "org.kde.KIconLoader"])
+        .args(["iconChanged", "i", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if sent.is_ok_and(|status| status.success()) {
+        let _ = std::fs::create_dir_all(settings);
+        let _ = std::fs::write(told, version);
+    }
+}
+
 /// Where programs of this user keep their settings.
 pub fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
