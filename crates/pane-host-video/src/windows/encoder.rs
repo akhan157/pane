@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::Interface;
 
-use super::convert::{Nv12, Turn, shrink};
+use super::convert::{Nv12, Turn, shrink_area};
 use crate::describe::describe;
 use crate::encoder::{EncodeRequest, EncodedPacket, EncoderConfig, VideoEncoder};
 use crate::frame::{CapturedFrame, CapturedPixels, align_even};
@@ -56,6 +56,8 @@ struct Processor {
     picture: Nv12,
     /// The screen as one sees it, if the monitor is turned.
     upright: Vec<u8>,
+    /// Reusable downscaled BGRX buffer when the monitor size differs from the encoded size.
+    scaled: Vec<u8>,
     /// Larger than any encoded picture.
     out_size: u32,
 }
@@ -133,6 +135,7 @@ impl Processor {
                 copy: None,
                 picture: Nv12::new(width, height),
                 upright: Vec::new(),
+                scaled: Vec::new(),
                 out_size: out_size.max(width * height * 3 / 2),
             })
         }
@@ -181,9 +184,12 @@ impl Processor {
                 self.picture.update(data, stride, size, *area);
             }
         } else {
-            let small = shrink(data, stride, size, own);
-            let all = whole(own);
-            self.picture.update(&small, own.0 as usize * 4, own, all);
+            self.scaled.resize(own.0 as usize * own.1 as usize * 4, 255);
+            for area in areas {
+                let dst = shrink_area(data, stride, size, own, *area, &mut self.scaled);
+                self.picture
+                    .update(&self.scaled, own.0 as usize * 4, own, dst);
+            }
         }
     }
 }
