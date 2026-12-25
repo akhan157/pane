@@ -162,8 +162,11 @@ pub struct OutputInfo {
     pub global_name: u32,
     pub name: String,
     pub description: String,
+    /// Size of its picture, after rotation.
     pub width: u32,
     pub height: u32,
+    /// Turned by 90 or 270 degrees.
+    pub turned: bool,
     pub logical_x: i32,
     pub logical_y: i32,
     pub logical_width: u32,
@@ -180,6 +183,22 @@ impl OutputInfo {
         } else {
             let s = self.scale.max(1) as u32;
             ((self.width / s).max(1), (self.height / s).max(1))
+        }
+    }
+
+    /// The compositor reports modes as the monitor has them, before rotation.
+    fn set_mode(&mut self, width: u32, height: u32) {
+        (self.width, self.height) = if self.turned {
+            (height, width)
+        } else {
+            (width, height)
+        };
+    }
+
+    fn set_turned(&mut self, turned: bool) {
+        if self.turned != turned {
+            self.turned = turned;
+            std::mem::swap(&mut self.width, &mut self.height);
         }
     }
 
@@ -470,6 +489,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for DiscoveryState {
                             description: String::new(),
                             width: 0,
                             height: 0,
+                            turned: false,
                             logical_x: 0,
                             logical_y: 0,
                             logical_width: 0,
@@ -516,7 +536,14 @@ impl Dispatch<wl_output::WlOutput, u32> for DiscoveryState {
             return;
         };
         match event {
-            wl_output::Event::Geometry { x, y, .. } => {
+            wl_output::Event::Geometry {
+                x, y, transform, ..
+            } => {
+                use wl_output::Transform as T;
+                entry.info.set_turned(matches!(
+                    transform,
+                    WEnum::Value(T::_90 | T::_270 | T::Flipped90 | T::Flipped270)
+                ));
                 if entry.info.logical_width == 0 {
                     entry.info.logical_x = x;
                     entry.info.logical_y = y;
@@ -536,8 +563,9 @@ impl Dispatch<wl_output::WlOutput, u32> for DiscoveryState {
                     WEnum::Value(f) if f.contains(wl_output::Mode::Current)
                 );
                 if is_current || entry.info.width == 0 {
-                    entry.info.width = width.max(0) as u32;
-                    entry.info.height = height.max(0) as u32;
+                    entry
+                        .info
+                        .set_mode(width.max(0) as u32, height.max(0) as u32);
                     if refresh > 0 {
                         entry.info.refresh_mhz = refresh as u32;
                     }
@@ -1184,6 +1212,7 @@ impl Drop for ScreencastCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linux::IsolatedKwinSession;
 
     #[test]
     fn probe_live_kwin_wayland_screencast() {
@@ -1210,6 +1239,50 @@ mod tests {
         );
     }
 
+    /// Turns the monitor of a real nested desktop and compares the announced size with the stream.
+    #[test]
+    fn live_turned_monitor_is_announced_as_it_is_streamed() {
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none()
+            || !crate::linux::gpu::default_render_node().exists()
+        {
+            return;
+        }
+        let mut desktop = IsolatedKwinSession::start(IsolatedKwinConfig {
+            width: 1280,
+            height: 720,
+            scale_percent: 100,
+            launch_desktop_shell: false,
+            ..IsolatedKwinConfig::default()
+        })
+        .unwrap();
+        let socket = desktop.name().to_owned();
+        for (rotation, size) in [("left", (720, 1280)), ("inverted", (1280, 720))] {
+            let arg = format!("output.Virtual-0.rotation.{rotation}");
+            run_kscreen_doctor(&[arg], Some(&socket)).unwrap();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let capture = ScreencastCapture::start_on_socket(
+                Some(&socket),
+                ScreencastSource::MirrorOutput { output_name: None },
+                move |f| {
+                    let _ = tx.send((f.width, f.height));
+                },
+                || {},
+            )
+            .unwrap();
+            let streamed = rx.recv_timeout(Duration::from_secs(5)).expect("a frame");
+            assert_eq!(streamed, size, "{rotation}: streamed");
+            let info = capture.info();
+            let announced = (info.physical_width, info.physical_height);
+            assert_eq!(announced, size, "{rotation}: announced");
+            let listed = &probe_wayland_screencast_on_socket(Some(&socket))
+                .unwrap()
+                .outputs[0];
+            assert_eq!((listed.width, listed.height), size, "{rotation}: listed");
+        }
+        desktop.stop();
+    }
+
     #[test]
     fn compute_output_layout_multi_monitor_and_virtual_prefix() {
         let outputs = vec![
@@ -1219,6 +1292,7 @@ mod tests {
                 description: "HKC".into(),
                 width: 1920,
                 height: 1080,
+                turned: false,
                 logical_x: 1080,
                 logical_y: 380,
                 logical_width: 1920,
@@ -1232,6 +1306,7 @@ mod tests {
                 description: "Pane Phone".into(),
                 width: 1968,
                 height: 2184,
+                turned: false,
                 logical_x: 3000,
                 logical_y: 380,
                 logical_width: 1312,
