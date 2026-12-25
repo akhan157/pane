@@ -52,8 +52,8 @@ How: DESIGN.md.
 - [x] Text field detection, through UI Automation.
 - [x] Extra screen in the shape of the phone, with an existing signed driver.
 - [x] Installer with firewall rule; start at login, back after a crash, upgrades while running.
-- [ ] Installer signed, so that Windows does not warn about it.
-- [ ] Lock screen and administrator prompts.
+- [ ] The download page explains the warning Windows shows, as the installer is not signed.
+- [x] Lock screen; administrator prompts for those who choose it.
 
 Separate desktop stays Linux only: Windows has no clean way to run a second hidden session.
 

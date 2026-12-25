@@ -36,6 +36,8 @@ CloseApplications=no
 
 [Tasks]
 Name: "screen"; Description: "Extra screens: a desktop in the shape of your phone, seen only there. Adds the Virtual Display Driver by MikeTheTech, which runs only while you use it."
+; Off unless someone chooses it: programs that already run on the PC could use this way too.
+Name: "prompts"; Description: "Administrator prompts: answer them from your phone, and use programs that run as administrator. This makes it easier for harmful programs that already run on this PC to become administrator."; Flags: unchecked
 
 [Files]
 Source: "{#Programs}\paned.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -86,6 +88,15 @@ var
 begin
   if Step <> ssPostInstall then
     Exit;
+  Command := 'secure-install';
+  if WizardIsTaskSelected('prompts') then
+    Command := 'secure-install --prompts';
+  if not ExecAndCaptureOutput(ExpandConstant('{app}\paned.exe'), Command, '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+    Code := -1;
+  if Code <> 0 then begin
+    Log(Command + ' failed: ' + StringJoin(#13#10, Output.StdErr));
+    SuppressibleMsgBox('The lock screen of this PC will not be visible on your phone. Everything else works.' + #13#10#13#10 + StringJoin(#13#10, Output.StdErr), mbInformation, MB_OK, IDOK);
+  end;
   Command := 'screen-remove';
   if WizardIsTaskSelected('screen') then begin
     Command := 'screen-install';
@@ -109,6 +120,7 @@ begin
       every loaded user hive under HKEY_USERS so standard-user sign-in entries are still removed. }
     Exec(ExpandConstant('{app}\pane-app.exe'), '--before-uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
     EndByForce;
+    Exec(ExpandConstant('{app}\paned.exe'), 'secure-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Exec(ExpandConstant('{app}\paned.exe'), 'screen-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;

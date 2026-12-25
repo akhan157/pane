@@ -11,6 +11,7 @@ members = [
     "crates/pane-host-video",
     "crates/pane-host-audio",
     "crates/pane-host-input",
+    "crates/pane-secure-desktop",
     "crates/pane-im",
     "crates/paned",
     "crates/pane-android-core",

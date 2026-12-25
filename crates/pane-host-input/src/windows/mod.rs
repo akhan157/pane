@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use pane_proto::{ControlMessage, MouseButton};
+use pane_secure_desktop::{Hands, is_release, needs_hands};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_REPLACESEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -20,6 +21,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use crate::pointer::{InputTarget, PointerOutputMapping};
+
+const BUTTONS: MOUSE_EVENT_FLAGS = MOUSE_EVENT_FLAGS(
+    MOUSEEVENTF_LEFTDOWN.0
+        | MOUSEEVENTF_RIGHTDOWN.0
+        | MOUSEEVENTF_MIDDLEDOWN.0
+        | MOUSEEVENTF_XDOWN.0
+        | MOUSEEVENTF_LEFTUP.0
+        | MOUSEEVENTF_RIGHTUP.0
+        | MOUSEEVENTF_MIDDLEUP.0
+        | MOUSEEVENTF_XUP.0,
+);
 
 /// Keys left and right of the caret are pressed at most this often for one deletion.
 const MAX_DELETE_KEYS: u32 = 512;
@@ -37,6 +49,10 @@ pub struct InputBackend {
     keys: BTreeSet<u16>,
     buttons: Vec<MouseButton>,
     last_key: Option<Instant>,
+    /// For the lock screen and programs with more rights.
+    hands: Hands,
+    /// Whether the last input went through them.
+    helped: bool,
 }
 
 impl InputBackend {
@@ -47,6 +63,8 @@ impl InputBackend {
             keys: BTreeSet::new(),
             buttons: Vec::new(),
             last_key: None,
+            hands: Hands::default(),
+            helped: false,
         })
     }
 
@@ -61,7 +79,7 @@ impl InputBackend {
             return Ok(());
         }
         self.last_pointer_seq = seq;
-        send(&[self.move_to(x, y)])
+        self.send(&[self.move_to(x, y)])
     }
 
     pub fn handle_control_message(&mut self, msg: &ControlMessage) -> Result<bool, InputError> {
@@ -79,7 +97,9 @@ impl InputBackend {
                     self.buttons.push(button);
                 }
                 // In one go, so nothing can move the pointer in between.
-                send(&[self.move_to(norm_x, norm_y), click(button, pressed)])?;
+                // Whatever is under the pointer decides who may click there.
+                self.send(&[self.move_to(norm_x, norm_y)])?;
+                self.send(&[self.move_to(norm_x, norm_y), click(button, pressed)])?;
             }
             ControlMessage::Scroll { dx_120, dy_120, .. } => {
                 let mut wheels = Vec::with_capacity(2);
@@ -90,7 +110,7 @@ impl InputBackend {
                     // Fingers push the page, wheels move the view.
                     wheels.push(mouse(0, 0, -dx_120, MOUSEEVENTF_HWHEEL));
                 }
-                send(&wheels)?;
+                self.send(&wheels)?;
             }
             ControlMessage::Key {
                 evdev_code,
@@ -104,7 +124,7 @@ impl InputBackend {
                 }
                 self.last_key = Some(Instant::now());
                 if let Some(input) = key(evdev_code, pressed) {
-                    send(&[input])?;
+                    self.send(&[input])?;
                 }
             }
             _ => return Ok(false),
@@ -124,7 +144,7 @@ impl InputBackend {
         for c in text.chars() {
             character(&mut inputs, c);
         }
-        send(&inputs)
+        self.send(&inputs)
     }
 
     pub fn delete_surrounding(&mut self, before: u32, after: u32) -> Result<(), InputError> {
@@ -136,15 +156,55 @@ impl InputBackend {
         for _ in 0..after.min(MAX_DELETE_KEYS) {
             tap(&mut inputs, KEY_DELETE);
         }
-        send(&inputs)
+        self.send(&inputs)
     }
 
     pub fn release_all(&mut self) -> Result<(), InputError> {
-        let keys = std::mem::take(&mut self.keys);
-        let buttons = std::mem::take(&mut self.buttons);
-        let mut inputs: Vec<_> = keys.into_iter().filter_map(|c| key(c, false)).collect();
-        inputs.extend(buttons.into_iter().map(|b| click(b, false)));
-        send(&inputs)
+        let inputs = self.releases();
+        self.keys.clear();
+        self.buttons.clear();
+        self.send(&inputs)
+    }
+
+    /// What lets go of everything that is held.
+    fn releases(&self) -> Vec<INPUT> {
+        let keys = self.keys.iter().filter_map(|c| key(*c, false));
+        keys.chain(self.buttons.iter().map(|b| click(*b, false)))
+            .collect()
+    }
+
+    /// Sends it to where it can be received.
+    fn send(&mut self, inputs: &[INPUT]) -> Result<(), InputError> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: the type says which one it is.
+        let mouse = unsafe {
+            let wheel = MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL;
+            inputs.iter().any(|i| {
+                i.r#type == INPUT_MOUSE
+                    && (i.Anonymous.mi.dwFlags & (wheel | BUTTONS)) != MOUSE_EVENT_FLAGS(0)
+            })
+        };
+        let helped = needs_hands(mouse);
+        if helped != self.helped {
+            // Enter pressed on a prompt closes it, and is let go when the desktop is back. No key may
+            // stay down on the side that does not hear of that.
+            let mut ups = self.releases();
+            ups.extend(inputs.iter().filter(|i| is_release(i)));
+            if !ups.is_empty() {
+                let _ = self.pass(&ups);
+            }
+            self.helped = helped;
+        }
+        self.pass(inputs)
+    }
+
+    fn pass(&mut self, inputs: &[INPUT]) -> Result<(), InputError> {
+        if self.helped && self.hands.send(inputs) {
+            return Ok(());
+        }
+        send(inputs)
     }
 }
 
