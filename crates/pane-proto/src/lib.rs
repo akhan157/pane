@@ -381,7 +381,13 @@ const DGRAM_REPAIR: u8 = 3;
 
 impl Datagram {
     pub fn encode(&self) -> Bytes {
-        let mut buf = BytesMut::new();
+        let cap = match self {
+            Datagram::PointerMove { .. } => 13,
+            Datagram::CursorSync { .. } => 18,
+            Datagram::Repair { payload, .. } => 15 + payload.len(),
+            Datagram::Audio { payload, .. } => 5 + payload.len(),
+        };
+        let mut buf = BytesMut::with_capacity(cap);
         match self {
             Datagram::PointerMove {
                 seq,
