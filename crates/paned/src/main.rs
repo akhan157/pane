@@ -102,8 +102,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions> {
     Ok(opts)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         "warn,paned=info,pane_transport=info,pane_host_video=info,pane_host_input=info".into()
     });
@@ -115,6 +114,18 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(|a| a.trim_start_matches('-'));
     let rest = args.get(1..).unwrap_or_default();
+    // These run as the system, so they start with as little as possible.
+    #[cfg(windows)]
+    match command {
+        Some("secure-helper") => return pane_secure_desktop::serve(),
+        Some("secure-hands") => return pane_secure_desktop::help(rest),
+        _ => {}
+    }
+    run(command, rest)
+}
+
+#[tokio::main]
+async fn run(command: Option<&str>, rest: &[String]) -> Result<()> {
     match command {
         Some("serve") => serve(parse_serve_args(rest)?).await,
         Some("pair") => pair(rest),
@@ -133,13 +144,11 @@ async fn main() -> Result<()> {
         #[cfg(windows)]
         Some("screen-remove") => pane_host_video::extra_screen::remove(),
         #[cfg(windows)]
-        Some("secure-helper") => pane_secure_desktop::serve(),
-        #[cfg(windows)]
-        Some("secure-hands") => pane_secure_desktop::help(rest),
-        #[cfg(windows)]
         Some("secure-install") => {
             pane_secure_desktop::install(rest.iter().any(|a| a == "--prompts"))
         }
+        #[cfg(windows)]
+        Some("secure-check") => pane_secure_desktop::check(),
         #[cfg(windows)]
         Some("secure-remove") => pane_secure_desktop::remove(),
         Some("help" | "h") | None => {

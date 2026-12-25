@@ -37,7 +37,7 @@ CloseApplications=no
 [Tasks]
 Name: "screen"; Description: "Extra screens: a desktop in the shape of your phone, seen only there. Adds the Virtual Display Driver by MikeTheTech, which runs only while you use it."
 ; Off unless someone chooses it: programs that already run on the PC could use this way too.
-Name: "prompts"; Description: "Administrator prompts: answer them from your phone, and use programs that run as administrator. This makes it easier for harmful programs that already run on this PC to become administrator."; Flags: unchecked
+Name: "prompts"; Description: "Administrator prompts: answer them from your phone, and use programs that run as administrator. For everyone who uses this PC. This makes it easier for harmful programs that already run on it to become administrator."; Flags: unchecked
 
 [Files]
 Source: "{#Programs}\paned.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,6 +65,9 @@ procedure EndByForce;
 var
   Code: Integer;
 begin
+  { They are the same program as the daemon, and put things back when they are asked to end. }
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop PaneScreen', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop PaneSecureDesktop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im pane-app.exe /im paned.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
@@ -84,7 +87,7 @@ procedure CurStepChanged(Step: TSetupStep);
 var
   Code: Integer;
   Output: TExecOutput;
-  Command: String;
+  Command, Prompts: String;
 begin
   if Step <> ssPostInstall then
     Exit;
@@ -97,6 +100,8 @@ begin
     Log(Command + ' failed: ' + StringJoin(#13#10, Output.StdErr));
     SuppressibleMsgBox('The lock screen of this PC will not be visible on your phone. Everything else works.' + #13#10#13#10 + StringJoin(#13#10, Output.StdErr), mbInformation, MB_OK, IDOK);
   end;
+  if not WizardIsTaskSelected('prompts') and RegValueExists(HKLM64, 'SOFTWARE\Pane', 'AnswerPrompts') and not (RegQueryStringValue(HKLM64, 'SOFTWARE\Pane', 'AnswerPrompts', Prompts) and (Prompts = '0')) then
+    SuppressibleMsgBox('It may still be possible to answer administrator prompts with Pane. You chose otherwise, but that could not be saved. Uninstall Pane to end it.', mbError, MB_OK, IDOK);
   Command := 'screen-remove';
   if WizardIsTaskSelected('screen') then begin
     Command := 'screen-install';

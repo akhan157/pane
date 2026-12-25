@@ -1048,12 +1048,17 @@ impl Session {
         };
         self.shared.with_input(seq, |input| {
             match typed {
-                Some(ControlMessage::ImeCommit { text, .. }) => input.type_text(&text),
+                Some(ControlMessage::ImeCommit {
+                    text,
+                    focus_generation,
+                    ..
+                }) => input.type_text(&text, focus_generation),
                 Some(ControlMessage::ImeDeleteSurrounding {
                     before_chars,
                     after_chars,
+                    focus_generation,
                     ..
-                }) => input.delete_surrounding(before_chars, after_chars),
+                }) => input.delete_surrounding(before_chars, after_chars, focus_generation),
                 // Keystrokes cannot show unfinished text; it is typed once committed.
                 _ => Ok(()),
             }

@@ -90,6 +90,8 @@ impl Watcher {
         let number = {
             let mut reports = lock(reports);
             reports.watcher += 1;
+            // Another device may be there now, or the same one with a number from long ago.
+            reports.tell(None, InputPurpose::Normal);
             reports.watcher
         };
         let (ready, thread) = mpsc::channel();
@@ -111,12 +113,20 @@ impl Watcher {
             let reports = Arc::clone(reports);
             move |shown| lock(&reports).apart(number, shown, thread)
         };
-        apart(pane_secure_desktop::shown());
+        let apart = pane_secure_desktop::watch(apart);
+        loop {
+            // It may change right now, and the newest has to come last.
+            let shown = pane_secure_desktop::shown();
+            apart(shown);
+            if pane_secure_desktop::shown() == shown {
+                break;
+            }
+        }
         Some(Self {
             number,
             thread,
             reports: Arc::clone(reports),
-            _apart: pane_secure_desktop::watch(apart),
+            _apart: apart,
         })
     }
 }
@@ -127,6 +137,9 @@ impl Drop for Watcher {
         let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
         let mut reports = lock(&self.reports);
         // Nobody may be told later about a field that had the focus back then.
+        if reports.watcher == self.number {
+            reports.shown = Shown::Desktop;
+        }
         reports.report(self.number, None);
         if reports.watcher == self.number {
             reports.watcher += 1;
@@ -229,12 +242,24 @@ fn look_soon() {
 
 type OnFocus = Box<dyn Fn(ControlMessage) + Send>;
 
+/// The desktop in front, and the number of the first field since it is.
+static FRONT: Mutex<(u32, Shown)> = Mutex::new((0, Shown::Desktop));
+
+/// Which desktop text was written for that belongs to `generation`. `None` if that is gone.
+pub fn written_for(generation: u32) -> Option<Shown> {
+    let (since, shown) = *lock(&FRONT);
+    // Counts on from the beginning at some point.
+    ((generation.wrapping_sub(since) as i32) >= 0).then_some(shown)
+}
+
 /// Tells what has the focus, and what was told last.
 struct Reports {
     on_focus: OnFocus,
     /// The only one that may report.
     watcher: u32,
     generation: u32,
+    /// What was told last about the desktop in front.
+    shown: Shown,
     /// Which field has the focus (consoles are all the same), and what it takes.
     field: Option<(FieldId, InputPurpose)>,
 }
@@ -247,41 +272,54 @@ impl Reports {
             on_focus,
             watcher: 0,
             generation: 0,
+            shown: Shown::Desktop,
             field: None,
         }
     }
 
-    /// The password page has one field, which has the focus. Of prompts only some have one.
+    /// The password page has one field, which has the focus. Of prompts only some have one, but if one
+    /// has, it is for a password.
     fn apart(&mut self, watcher: u32, shown: Shown, thread: u32) {
+        if self.watcher != watcher {
+            return;
+        }
         match shown {
-            Shown::Lock => self.report(watcher, Some((vec![-1], InputPurpose::Password))),
-            Shown::Prompt => self.report(watcher, None),
+            Shown::Lock => self.tell(Some(vec![-1]), InputPurpose::Password),
+            Shown::Prompt => self.tell(None, InputPurpose::Password),
             Shown::Desktop => {
-                if self.field.as_ref().is_some_and(|f| f.0 == [-1]) {
-                    self.report(watcher, None);
-                }
+                self.tell(None, InputPurpose::Normal);
                 // Looks again at what has the focus there.
                 // SAFETY: plain message.
                 let _ = unsafe { PostThreadMessageW(thread, WM_TIMER, WPARAM(0), LPARAM(0)) };
             }
         }
+        self.shown = shown;
+        *lock(&FRONT) = (self.generation, shown);
     }
 
     fn report(&mut self, watcher: u32, field: Option<(FieldId, InputPurpose)>) {
         // Programs often tell the same thing several times.
-        if self.watcher != watcher || self.field == field {
+        // The other desktop says nothing, so this is about one that is behind it.
+        if self.watcher != watcher || self.field == field || self.shown != Shown::Desktop {
             return;
         }
-        debug!(?field, "Text field");
+        match field {
+            Some((id, purpose)) => self.tell(Some(id), purpose),
+            None => self.tell(None, InputPurpose::Normal),
+        }
+    }
+
+    fn tell(&mut self, field: Option<FieldId>, purpose: InputPurpose) {
+        debug!(?field, ?purpose, "Text field");
         self.generation = self.generation.wrapping_add(1).max(1);
         (self.on_focus)(ControlMessage::FocusState {
             focus_generation: self.generation,
             editable: field.is_some(),
-            purpose: field.as_ref().map_or(InputPurpose::Normal, |f| f.1),
+            purpose,
             caret_rect: None,
             surrounding_text: None,
         });
-        self.field = field;
+        self.field = field.map(|id| (id, purpose));
     }
 }
 
@@ -408,6 +446,29 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_belongs_to_the_desktop_it_was_written_for() {
+        let mut reports = Reports::new(Box::new(|_| {}));
+        let field = |n| Some((vec![n], InputPurpose::Normal));
+        reports.watcher = 1;
+        reports.generation = u32::MAX - 2;
+        reports.apart(1, Shown::Desktop, 0);
+        reports.report(1, field(5));
+        let document = reports.generation;
+        assert_eq!(written_for(document), Some(Shown::Desktop));
+        reports.apart(1, Shown::Lock, 0);
+        let password = reports.generation;
+        assert_eq!(written_for(document), None);
+        assert_eq!(written_for(password), Some(Shown::Lock));
+        // Something behind it.
+        reports.report(1, field(6));
+        assert_eq!(reports.generation, password);
+        reports.apart(1, Shown::Desktop, 0);
+        assert_eq!(written_for(password), None);
+        reports.report(1, field(6));
+        assert_eq!(written_for(reports.generation), Some(Shown::Desktop));
+    }
 
     #[test]
     fn only_the_current_watcher_reports() {

@@ -6,11 +6,10 @@ mod text_fields;
 pub use clipboard::{ClipboardBridge, ClipboardError};
 pub use text_fields::TextFields;
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use pane_proto::{ControlMessage, MouseButton};
-use pane_secure_desktop::{Hands, is_release, needs_hands};
+use pane_secure_desktop::{Desk, Hands, Held, Shown, is_above, is_apart, shown};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_REPLACESEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -22,16 +21,8 @@ use windows::core::HSTRING;
 
 use crate::pointer::{InputTarget, PointerOutputMapping};
 
-const BUTTONS: MOUSE_EVENT_FLAGS = MOUSE_EVENT_FLAGS(
-    MOUSEEVENTF_LEFTDOWN.0
-        | MOUSEEVENTF_RIGHTDOWN.0
-        | MOUSEEVENTF_MIDDLEDOWN.0
-        | MOUSEEVENTF_XDOWN.0
-        | MOUSEEVENTF_LEFTUP.0
-        | MOUSEEVENTF_RIGHTUP.0
-        | MOUSEEVENTF_MIDDLEUP.0
-        | MOUSEEVENTF_XUP.0,
-);
+/// Everything but moving the pointer is for what is under it.
+const CLICKS: u32 = !(MOUSEEVENTF_MOVE.0 | MOUSEEVENTF_ABSOLUTE.0 | MOUSEEVENTF_VIRTUALDESK.0);
 
 /// Keys left and right of the caret are pressed at most this often for one deletion.
 const MAX_DELETE_KEYS: u32 = 512;
@@ -42,17 +33,41 @@ pub enum InputError {
     Refused,
 }
 
+/// Where input goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// Programs with the same rights, directly.
+    Own,
+    /// Programs with more rights, through the helper.
+    Above,
+    /// Prompts, which have a desktop of their own. Also through it.
+    Apart,
+    /// The page for the password, on the same desktop. Never a prompt.
+    SignIn,
+}
+
+impl Side {
+    fn is_apart(self) -> bool {
+        matches!(self, Self::Apart | Self::SignIn)
+    }
+}
+
 /// Mouse and keyboard of the signed-in user.
 pub struct InputBackend {
     mapping: Option<PointerOutputMapping>,
     last_pointer_seq: u64,
-    keys: BTreeSet<u16>,
+    held: Held,
     buttons: Vec<MouseButton>,
+    /// Who got the first of `buttons`. Whoever that is also gets the rest of the drag.
+    drag: Side,
     last_key: Option<Instant>,
     /// For the lock screen and programs with more rights.
     hands: Hands,
-    /// Whether the last input went through them.
-    helped: bool,
+    /// Whether the last input went to the desktop that is apart.
+    apart: bool,
+    /// What was held when the user's desktop and the one apart were left. They did not hear that it was
+    /// let go, so they are told when they are back.
+    owed: [Held; 2],
 }
 
 impl InputBackend {
@@ -60,11 +75,13 @@ impl InputBackend {
         Ok(Self {
             mapping: target.mapping,
             last_pointer_seq: 0,
-            keys: BTreeSet::new(),
+            held: Held::default(),
             buttons: Vec::new(),
+            drag: Side::Own,
             last_key: None,
             hands: Hands::default(),
-            helped: false,
+            apart: false,
+            owed: Default::default(),
         })
     }
 
@@ -92,14 +109,22 @@ impl InputBackend {
                 pressed,
             } => {
                 self.last_pointer_seq = self.last_pointer_seq.max(seq);
-                self.buttons.retain(|held| *held != button);
-                if pressed {
-                    self.buttons.push(button);
-                }
-                // In one go, so nothing can move the pointer in between.
                 // Whatever is under the pointer decides who may click there.
                 self.send(&[self.move_to(norm_x, norm_y)])?;
-                self.send(&[self.move_to(norm_x, norm_y), click(button, pressed)])?;
+                let side = self.side(true);
+                // In one go, so nothing can move the pointer in between.
+                let sent = self.send_to(
+                    side,
+                    &[self.move_to(norm_x, norm_y), click(button, pressed)],
+                );
+                self.buttons.retain(|held| *held != button);
+                if pressed {
+                    if self.buttons.is_empty() {
+                        self.drag = side;
+                    }
+                    self.buttons.push(button);
+                }
+                sent?;
             }
             ControlMessage::Scroll { dx_120, dy_120, .. } => {
                 let mut wheels = Vec::with_capacity(2);
@@ -117,11 +142,6 @@ impl InputBackend {
                 pressed,
                 ..
             } => {
-                if pressed {
-                    self.keys.insert(evdev_code);
-                } else {
-                    self.keys.remove(&evdev_code);
-                }
                 self.last_key = Some(Instant::now());
                 if let Some(input) = key(evdev_code, pressed) {
                     self.send(&[input])?;
@@ -133,8 +153,14 @@ impl InputBackend {
     }
 
     /// Any character, whatever the keyboard layout.
-    pub fn type_text(&mut self, text: &str) -> Result<(), InputError> {
-        if let Some(field) = hasty_field() {
+    /// `generation` is that of the field it was written for.
+    pub fn type_text(&mut self, text: &str, generation: u32) -> Result<(), InputError> {
+        let Some(side) = self.side_of_text(generation) else {
+            return Ok(());
+        };
+        if side == Side::Own
+            && let Some(field) = hasty_field()
+        {
             // It would get ahead of keys that are still on their way.
             let since = self.last_key.map_or(SETTLE, |at| at.elapsed());
             std::thread::sleep(SETTLE.saturating_sub(since));
@@ -144,10 +170,18 @@ impl InputBackend {
         for c in text.chars() {
             character(&mut inputs, c);
         }
-        self.send(&inputs)
+        self.send_to(side, &inputs)
     }
 
-    pub fn delete_surrounding(&mut self, before: u32, after: u32) -> Result<(), InputError> {
+    pub fn delete_surrounding(
+        &mut self,
+        before: u32,
+        after: u32,
+        generation: u32,
+    ) -> Result<(), InputError> {
+        let Some(side) = self.side_of_text(generation) else {
+            return Ok(());
+        };
         self.last_key = Some(Instant::now());
         let mut inputs = Vec::new();
         for _ in 0..before.min(MAX_DELETE_KEYS) {
@@ -156,55 +190,89 @@ impl InputBackend {
         for _ in 0..after.min(MAX_DELETE_KEYS) {
             tap(&mut inputs, KEY_DELETE);
         }
-        self.send(&inputs)
+        self.send_to(side, &inputs)
     }
 
     pub fn release_all(&mut self) -> Result<(), InputError> {
-        let inputs = self.releases();
-        self.keys.clear();
+        let side = self.side(false);
+        // First, as what is held has to be remembered for the desktop that was left.
+        self.turn_to(side);
+        let ups = self.held.release();
         self.buttons.clear();
-        self.send(&inputs)
+        self.pass(side, &ups)
     }
 
-    /// What lets go of everything that is held.
-    fn releases(&self) -> Vec<INPUT> {
-        let keys = self.keys.iter().filter_map(|c| key(*c, false));
-        keys.chain(self.buttons.iter().map(|b| click(*b, false)))
-            .collect()
+    /// Who has to get text. That is settled by what it was written for, never by what is in front now:
+    /// a password must not end up in a program. `None` if that is not in front any more.
+    fn side_of_text(&self, generation: u32) -> Option<Side> {
+        let side = match (text_fields::written_for(generation)?, self.side(false)) {
+            // The helper drops it if the page is gone. Nobody looks again on this side.
+            (Shown::Lock, _) => Side::SignIn,
+            (Shown::Prompt, _) => Side::Apart,
+            (Shown::Desktop, side) if side.is_apart() => return None,
+            (Shown::Desktop, side) => side,
+        };
+        Some(side)
+    }
+
+    /// Who has to get input now. `click` if it is for what is under the pointer.
+    fn side(&self, click: bool) -> Side {
+        if is_apart() {
+            match shown() {
+                Shown::Lock => Side::SignIn,
+                _ => Side::Apart,
+            }
+        } else if !self.buttons.is_empty() && !self.drag.is_apart() {
+            self.drag
+        } else if is_above(click) {
+            Side::Above
+        } else {
+            Side::Own
+        }
     }
 
     /// Sends it to where it can be received.
     fn send(&mut self, inputs: &[INPUT]) -> Result<(), InputError> {
+        // SAFETY: the type says which one it is.
+        let click = inputs
+            .iter()
+            .any(|i| unsafe { i.r#type == INPUT_MOUSE && i.Anonymous.mi.dwFlags.0 & CLICKS != 0 });
+        self.send_to(self.side(click), inputs)
+    }
+
+    fn send_to(&mut self, side: Side, inputs: &[INPUT]) -> Result<(), InputError> {
         if inputs.is_empty() {
             return Ok(());
         }
-        // SAFETY: the type says which one it is.
-        let mouse = unsafe {
-            let wheel = MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL;
-            inputs.iter().any(|i| {
-                i.r#type == INPUT_MOUSE
-                    && (i.Anonymous.mi.dwFlags & (wheel | BUTTONS)) != MOUSE_EVENT_FLAGS(0)
-            })
-        };
-        let helped = needs_hands(mouse);
-        if helped != self.helped {
-            // Enter pressed on a prompt closes it, and is let go when the desktop is back. No key may
-            // stay down on the side that does not hear of that.
-            let mut ups = self.releases();
-            ups.extend(inputs.iter().filter(|i| is_release(i)));
-            if !ups.is_empty() {
-                let _ = self.pass(&ups);
-            }
-            self.helped = helped;
-        }
-        self.pass(inputs)
+        self.turn_to(side);
+        self.held.note(inputs);
+        self.pass(side, inputs)
     }
 
-    fn pass(&mut self, inputs: &[INPUT]) -> Result<(), InputError> {
-        if self.helped && self.hands.send(inputs) {
-            return Ok(());
+    fn turn_to(&mut self, side: Side) {
+        let apart = side.is_apart();
+        if apart != self.apart {
+            // Enter pressed on a prompt closes it, and is let go when the other desktop is back.
+            let ups = self.held.clone().release();
+            self.owed[usize::from(self.apart)].hold(&ups);
+            self.apart = apart;
+            let ups = self.owed[usize::from(apart)].release();
+            if self.pass(side, &ups).is_err() {
+                self.owed[usize::from(apart)].hold(&ups);
+            }
         }
-        send(inputs)
+    }
+
+    /// What is meant for the helper goes nowhere else, even if it cannot be reached: it may be a
+    /// password.
+    fn pass(&mut self, side: Side, inputs: &[INPUT]) -> Result<(), InputError> {
+        let sent = match side {
+            Side::Own => return send(inputs),
+            Side::Above => self.hands.send(Desk::User, inputs),
+            Side::SignIn => self.hands.send(Desk::SignIn, inputs),
+            Side::Apart => self.hands.send(Desk::Apart, inputs),
+        };
+        sent.then_some(()).ok_or(InputError::Refused)
     }
 }
 

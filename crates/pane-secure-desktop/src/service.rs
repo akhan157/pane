@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{
-    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, HLOCAL,
-    LocalFree,
+    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
+    ERROR_SERVICE_NOT_ACTIVE, HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -86,8 +86,8 @@ pub fn start(name: PCWSTR) -> Result<()> {
     }
 }
 
-/// The process it runs in, or 0.
-pub fn process(name: PCWSTR) -> Result<u32> {
+/// The process it runs in. `None` unless it is ready, so also while it starts or ends.
+pub fn process(name: PCWSTR) -> Result<Option<u32>> {
     let service = open(name, SERVICE_QUERY_STATUS)?;
     let mut status = SERVICE_STATUS_PROCESS::default();
     let mut needed = 0;
@@ -99,7 +99,8 @@ pub fn process(name: PCWSTR) -> Result<u32> {
         );
         QueryServiceStatusEx(service.0, SC_STATUS_PROCESS_INFO, Some(bytes), &mut needed)?;
     }
-    Ok(status.dwProcessId)
+    let ready = status.dwCurrentState == SERVICE_RUNNING && status.dwProcessId != 0;
+    Ok(ready.then_some(status.dwProcessId))
 }
 
 pub fn stop(service: &Service) -> Result<()> {
@@ -180,12 +181,21 @@ pub fn create(name: PCWSTR, title: PCWSTR, about: &str, argument: &str) -> Resul
     Ok(())
 }
 
+/// Whether opening failed because there is no such service.
+pub fn is_missing(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<windows::core::Error>()
+        .is_some_and(|err| err.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult())
+}
+
 /// Stops it and takes it off this PC. Fine if it is not there.
 pub fn delete(name: PCWSTR) -> Result<()> {
-    if let Ok(service) = open(name, SERVICE_ALL_ACCESS) {
-        let _ = stop(&service);
-        // SAFETY: the service is open.
-        unsafe { DeleteService(service.0) }.context("remove the service")?;
-    }
-    Ok(())
+    let service = match open(name, SERVICE_ALL_ACCESS) {
+        Err(err) if is_missing(&err) => return Ok(()),
+        other => other?,
+    };
+    // Marked in any case, so that at least nobody can start it again.
+    let stopped = stop(&service);
+    // SAFETY: the service is open.
+    unsafe { DeleteService(service.0) }.context("remove the service")?;
+    stopped
 }
