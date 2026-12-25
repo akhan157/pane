@@ -286,6 +286,25 @@ async fn waits_in_the_background_and_reconnects_on_return() {
 }
 
 #[tokio::test]
+async fn returning_while_connecting_does_not_pause_the_picture() {
+    let pc = Pc::new();
+    let (client, mut events) = pc.client(Arc::default());
+    let mut a = pc.accept().await;
+    a.greet(1).await;
+    assert!(matches!(next(&mut events).await, ClientEvent::Streaming(_)));
+    client.set_paused(true);
+    a.conn.close(CLOSE_SHUTDOWN.into(), b"");
+
+    // The PC has the hello but has not answered when the user comes back.
+    let mut b = pc.accept().await;
+    client.set_paused(false);
+    b.greet(2).await;
+    while !matches!(next(&mut events).await, ClientEvent::Streaming(_)) {}
+    client.set_display(DisplayPreference::MirrorPhysical, Some("next".into()));
+    assert!(matches!(b.next().await, ControlMessage::Reconfigure { .. }));
+}
+
+#[tokio::test]
 async fn unsupported_codec_is_renegotiated() {
     let pc = Pc::new();
     let sink = Arc::new(Sink {

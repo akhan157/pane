@@ -621,9 +621,9 @@ impl Inner {
         streamed: &mut bool,
     ) -> Result<Outcome> {
         let (mut ctrl_tx, mut ctrl_rx) = conn.open_bi().await?;
-        let (hello, paused) = {
+        let hello = {
             let desired = lock(&self.desired);
-            let hello = ClientHello {
+            ClientHello {
                 protocol_version: PROTOCOL_VERSION,
                 device_name: self.device_name.clone(),
                 decoders: desired.decoders.clone(),
@@ -631,8 +631,7 @@ impl Inner {
                 mirror_output: desired.mirror_output.clone(),
                 pair_token: desired.pair_token.clone(),
                 audio: desired.audio && self.audio.is_some(),
-            };
-            (hello, desired.paused)
+            }
         };
         let mut codec = hello.decoders.first().map_or(VideoCodec::Hevc, |d| d.codec);
         let asked_audio = hello.audio;
@@ -715,6 +714,11 @@ impl Inner {
                                     endpoint: endpoint.clone(),
                                     out: out.clone(),
                                 });
+                                // As it is now, not as it was at the hello: the user may have
+                                // come back since. Sent under the lock, so a later change follows it.
+                                if desired.paused {
+                                    let _ = out.send(ControlMessage::SessionPause { paused: true });
+                                }
                                 drop(desired);
                                 // Folded or rotated while connecting.
                                 if now != asked {
@@ -725,9 +729,6 @@ impl Inner {
                                 }
                                 if audio_now != asked_audio {
                                     let _ = out.send(ControlMessage::SetAudio { on: audio_now });
-                                }
-                                if paused || lock(&self.desired).paused {
-                                    let _ = out.send(ControlMessage::SessionPause { paused: true });
                                 }
                             }
                             self.events.on_event(ClientEvent::Streaming(hello.clone()));
