@@ -35,6 +35,8 @@ function Rules { Get-NetFirewallRule -DisplayName Pane -ErrorAction Ignore }
 function NewDaemon($before) { Daemon | Where-Object Id -ne $before }
 function Daemon { Get-Process paned -ErrorAction Ignore }
 
+function Prompts { (Get-ItemProperty HKLM:\SOFTWARE\Pane -ErrorAction Ignore).AnswerPrompts }
+function Helpers { Get-CimInstance Win32_Process -Filter "Name='paned.exe'" | Where-Object CommandLine -like "*secure-hands*" }
 function Drivers { @(pnputil /enum-drivers /class Display | Select-String "mttvdd.inf").Count }
 function Screens { @(Get-PnpDevice -PresentOnly -InstanceId "SWD\PANE\*", "DISPLAY\PAN0001\*" -ErrorAction Ignore).Count }
 # As the daemon does it: the screen is there for as long as the connection.
@@ -86,8 +88,11 @@ Soon "screen is gone again" { (Screens) -eq 0 }
 Stop-Service PaneScreen # It is the same program as the daemon.
 
 Check "lock screen service only runs when needed" ((Get-Service PaneSecureDesktop).Status -eq "Stopped")
-Check "administrator prompts are off" (!(Get-ItemProperty HKLM:\SOFTWARE\Pane -ErrorAction Ignore).AnswerPrompts)
-Start-Service PaneSecureDesktop
+Check "administrator prompts are off" ((Prompts) -eq "0")
+& "$dir\paned.exe" secure-check
+Check "daemon gets a picture from a helper" ($LASTEXITCODE -eq 0)
+Soon "helper is gone" { !(Helpers) }
+Restart-Service PaneSecureDesktop
 $squatted = $false
 try {
     $s = New-Object IO.Pipes.NamedPipeServerStream "pane-secure-desktop", "InOut", 5
@@ -96,6 +101,7 @@ try {
 } catch {}
 Check "lock screen pipe cannot be squatted" (!$squatted)
 # Only the daemon may use it, and this is another program. It gets no helper and no answer.
+# Those who say nothing do not keep the daemon from getting one.
 $rights = [IO.Pipes.PipeAccessRights]"ReadWrite"
 $stranger = New-Object IO.Pipes.NamedPipeClientStream ".", "pane-secure-desktop", $rights, "None", "Anonymous", "None"
 $stranger.Connect(10000)
@@ -106,6 +112,13 @@ try {
 } catch { $turnedAway = $true }
 $stranger.Dispose()
 Check "other programs get no helper" ($turnedAway -and @(Get-Process paned).Count -eq 1)
+$silent = 1..20 | ForEach-Object {
+    $one = New-Object IO.Pipes.NamedPipeClientStream ".", "pane-secure-desktop", $rights, "None", "Anonymous", "None"
+    $one.Connect(10000)
+    $one
+}
+Soon "daemon gets one after silent clients" { cmd /c "`"$dir\paned.exe`" secure-check 2>nul"; $LASTEXITCODE -eq 0 }
+$silent | ForEach-Object Dispose
 Stop-Service PaneSecureDesktop
 
 # What the app does when it is switched on.
@@ -121,7 +134,9 @@ Soon "comes back after a crash" { NewDaemon $before }
 
 $before = (Daemon).Id
 Start-Service PaneScreen, PaneSecureDesktop # An upgrade has to end these too.
+Set-ItemProperty HKLM:\SOFTWARE\Pane AnswerPrompts "1"
 Install
+Check "administrator prompts are off again" ((Prompts) -eq "0")
 Soon "runs again after an upgrade" { NewDaemon $before }
 Check "still one driver" ((Drivers) -eq 1)
 Check "still one firewall rule" (@(Rules).Count -eq 1)
@@ -131,5 +146,6 @@ Soon "files are gone" { !(Test-Path $dir) }
 Check "firewall rule is gone" (@(Rules).Count -eq 0)
 Check "driver is gone" ((Drivers) -eq $driversBefore)
 Check "services are gone" (!(Get-Service PaneScreen, PaneSecureDesktop -ErrorAction Ignore))
+Check "no choice about prompts is left" ($null -eq (Prompts))
 Check "nothing runs" (!(Get-Process paned, pane-app -ErrorAction Ignore))
 Check "nothing starts at login" (!(Get-Item $run).Property.Where({ $_ -like "Pane*" }))

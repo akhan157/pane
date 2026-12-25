@@ -148,6 +148,8 @@ async fn run(command: Option<&str>, rest: &[String]) -> Result<()> {
             pane_secure_desktop::install(rest.iter().any(|a| a == "--prompts"))
         }
         #[cfg(windows)]
+        Some("secure-check") => pane_secure_desktop::check(),
+        #[cfg(windows)]
         Some("secure-remove") => pane_secure_desktop::remove(),
         Some("help" | "h") | None => {
             print!("{USAGE}");

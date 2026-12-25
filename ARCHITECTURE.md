@@ -114,10 +114,13 @@ gets the driver and checks that it is the one we know.
 Windows keeps the page for the password and administrator prompts on a desktop that programs of the user
 cannot reach. `crates/pane-secure-desktop` gets there: a service (`paned secure-helper`) checks that the
 installed `paned.exe` is asking and starts a helper (`paned secure-hands`) in the session of the user. It
-runs as the system without its special rights, copies the picture into shared memory and presses keys. The
-daemon itself stays a program of the user. While the PC is locked, keys always go through. Prompts, and
-windows of programs that run as administrator, take them only if that was chosen when installing: other
-programs of the user can make the daemon do things, so this weakens what the prompts are for.
+runs as the system without its privileges, copies the picture into shared memory and presses keys. The
+daemon itself stays a program of the user. While the page for the password is in front, keys always go
+through. Prompts, and windows of programs that run as administrator, take them only if that was chosen
+when installing: other programs of the user can make the daemon do things, so this weakens what the
+prompts are for. The helper checks that for each input, and drops what was meant for the other desktop:
+a password must not end up in a program because the PC was unlocked meanwhile. Text from the phone names
+the field it was written for, and is dropped for the same reason if another desktop came in front since.
 
 Changing a message in `pane-proto` needs a new `PROTOCOL_VERSION`.
 

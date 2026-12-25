@@ -254,6 +254,12 @@ impl Drop for View {
     }
 }
 
+/// Asks for one picture, to see whether everything is set up.
+pub fn check() -> Result<()> {
+    View::open([0, 0], [64, 64], Arc::default())?.look()?;
+    Ok(())
+}
+
 // ---- Keys and buttons ----
 
 /// How far a program may reach, as Windows counts it.

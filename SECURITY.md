@@ -16,6 +16,12 @@ Neither can be reached over the network.
 - `PaneSecureDesktop` shows the lock screen to your devices and passes on what you type there. It only
   answers the installed `paned.exe`.
 
+A harmful program that already runs under your account can take over `paned.exe`, as it can take over
+your other programs. Through it, it could then see the lock screen and press keys there. It still needs
+your password to unlock the PC, but it could reveal what you are typing into the password field.
+
 When installing, you can also choose to answer administrator prompts from your phone. It is off unless
-you do. With it, a harmful program that already runs under your account could use Pane to press "Yes"
-itself. Leave it off if you rely on those prompts, or work with an account that has to enter a password.
+you do, and counts for everyone who uses the PC. With it, a harmful program that already runs under your
+account could use Pane to press "Yes" itself, or to control programs that run as administrator. An
+account without administrator rights does not protect from that: it could read the password that an
+administrator types into a prompt. Leave it off if you rely on those prompts.
