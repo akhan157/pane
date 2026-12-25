@@ -9,7 +9,7 @@ description = "The lock screen and administrator prompts of Windows, for Pane"
 [target.'cfg(windows)'.dependencies]
 anyhow.workspace = true
 tracing.workspace = true
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
