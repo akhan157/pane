@@ -1212,7 +1212,6 @@ impl Drop for ScreencastCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::IsolatedKwinSession;
 
     #[test]
     fn probe_live_kwin_wayland_screencast() {
@@ -1237,50 +1236,6 @@ mod tests {
             lw >= 320 && lh >= 240,
             "expected valid logical size, got {lw}x{lh}"
         );
-    }
-
-    /// Turns the monitor of a real nested desktop and compares the announced size with the stream.
-    #[test]
-    fn live_turned_monitor_is_announced_as_it_is_streamed() {
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none()
-            || !crate::linux::gpu::default_render_node().exists()
-        {
-            return;
-        }
-        let mut desktop = IsolatedKwinSession::start(IsolatedKwinConfig {
-            width: 1280,
-            height: 720,
-            scale_percent: 100,
-            launch_desktop_shell: false,
-            ..IsolatedKwinConfig::default()
-        })
-        .unwrap();
-        let socket = desktop.name().to_owned();
-        for (rotation, size) in [("left", (720, 1280)), ("inverted", (1280, 720))] {
-            let arg = format!("output.Virtual-0.rotation.{rotation}");
-            run_kscreen_doctor(&[arg], Some(&socket)).unwrap();
-
-            let (tx, rx) = std::sync::mpsc::channel();
-            let capture = ScreencastCapture::start_on_socket(
-                Some(&socket),
-                ScreencastSource::MirrorOutput { output_name: None },
-                move |f| {
-                    let _ = tx.send((f.width, f.height));
-                },
-                || {},
-            )
-            .unwrap();
-            let streamed = rx.recv_timeout(Duration::from_secs(5)).expect("a frame");
-            assert_eq!(streamed, size, "{rotation}: streamed");
-            let info = capture.info();
-            let announced = (info.physical_width, info.physical_height);
-            assert_eq!(announced, size, "{rotation}: announced");
-            let listed = &probe_wayland_screencast_on_socket(Some(&socket))
-                .unwrap()
-                .outputs[0];
-            assert_eq!((listed.width, listed.height), size, "{rotation}: listed");
-        }
-        desktop.stop();
     }
 
     #[test]
@@ -1345,5 +1300,49 @@ mod tests {
         // Empty outputs fallback defaults to (0, 0, logical_w, logical_h)
         let empty = compute_output_layout(&[], "Pane-Virtual", 1312, 1456);
         assert_eq!(empty, OutputLayout::single(1312, 1456));
+    }
+
+    /// Turns the monitor of a real nested desktop and compares the announced size with the stream.
+    #[test]
+    fn live_turned_monitor_is_announced_as_it_is_streamed() {
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none()
+            || !crate::linux::gpu::default_render_node().exists()
+        {
+            return;
+        }
+        let mut desktop = crate::linux::IsolatedKwinSession::start(IsolatedKwinConfig {
+            width: 1280,
+            height: 720,
+            scale_percent: 100,
+            launch_desktop_shell: false,
+            ..IsolatedKwinConfig::default()
+        })
+        .unwrap();
+        let socket = desktop.name().to_owned();
+        for (rotation, size) in [("left", (720, 1280)), ("inverted", (1280, 720))] {
+            let arg = format!("output.Virtual-0.rotation.{rotation}");
+            run_kscreen_doctor(&[arg], Some(&socket)).unwrap();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let capture = ScreencastCapture::start_on_socket(
+                Some(&socket),
+                ScreencastSource::MirrorOutput { output_name: None },
+                move |f| {
+                    let _ = tx.send((f.width, f.height));
+                },
+                || {},
+            )
+            .unwrap();
+            let streamed = rx.recv_timeout(Duration::from_secs(5)).expect("a frame");
+            assert_eq!(streamed, size, "{rotation}: streamed");
+            let info = capture.info();
+            let announced = (info.physical_width, info.physical_height);
+            assert_eq!(announced, size, "{rotation}: announced");
+            let listed = &probe_wayland_screencast_on_socket(Some(&socket))
+                .unwrap()
+                .outputs[0];
+            assert_eq!((listed.width, listed.height), size, "{rotation}: listed");
+        }
+        desktop.stop();
     }
 }
