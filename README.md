@@ -36,8 +36,8 @@ If a firewall is active, let Pane through: `sudo ufw allow Pane`, or
 
 ### Windows
 
-**The warning.** Windows calls Pane an unknown app, because the installer is not signed: a certificate costs
-money every year, and Pane is free. Your browser may ask whether to keep the file. Then Windows shows "Windows
+**The warning.** Windows calls Pane an unknown app, because the installer is not signed yet. Free
+signing for open source exists, but only for programs that are already out, so that comes next. Your browser may ask whether to keep the file. Then Windows shows "Windows
 protected your PC": choose "More info", then "Run anyway".
 
 Only do that with a file from [Releases](https://github.com/akhan157/pane/releases). To check that yours is the
@@ -63,6 +63,11 @@ from the phone is off unless you tick it, see [Security](SECURITY.md). All of it
     scripts/install-host.sh                 # PC: builds, installs and starts the service
     scripts/build-android-ndk.sh            # phone: native library, then the app
     (cd android && ./gradlew assembleRelease)
+
+## Help wanted
+
+The biggest gap is encoding on the graphics card on Windows, for AMD, Nvidia and Intel. Reports of how Pane runs on
+your PC and phone help as well, no programming needed. See [where help is wanted](CONTRIBUTING.md#where-help-is-wanted).
 
 ## More
 

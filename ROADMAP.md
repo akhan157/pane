@@ -42,20 +42,24 @@ How: DESIGN.md.
 ## 0.4 Windows
 
 - [x] Host that works on any PC: capture, mouse, keyboard and text in any script, encoding on the processor.
-- [ ] Encoding on the graphics card. Compared with Linux
-      on the same PC. Go on only if text is as sharp, a still screen sends nothing, and the delay is
-      within 3 ms.
-- [ ] Encoders: AMD first, then Intel and Nvidia.
 - [x] The PC tells the phone what its system lacks, and the app hides it.
 - [x] Monitors turned on their side or upside down.
 - [x] Sound; text and images in the clipboard, without what password managers mark.
 - [x] Text field detection, through UI Automation.
 - [x] Extra screen in the shape of the phone, with an existing signed driver.
 - [x] Installer with firewall rule; start at login, back after a crash, upgrades while running.
-- [ ] The download page explains the warning Windows shows, as the installer is not signed.
+- [x] The download page explains the warning Windows shows, as the installer is not signed.
 - [x] Lock screen; administrator prompts for those who choose it.
 
 Separate desktop stays Linux only: Windows has no clean way to run a second hidden session.
+
+## 0.5 Windows on the graphics card
+
+- [ ] Encoding on the graphics card: AMD, Intel, Nvidia. Compared with Linux on the same card. It counts
+      only if text is as sharp, a still screen sends nothing, and the delay is within 3 ms.
+- [ ] A signed installer, through a free program for open source.
+
+Help is welcome, above all from people who have these cards: see CONTRIBUTING.md.
 
 ## 1.0 Public release
 

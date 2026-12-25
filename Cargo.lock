@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "pane-android-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3447,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "pane-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "pane-control",
@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "pane-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "pane-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3487,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "pane-control"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "pane-host-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3513,7 +3513,7 @@ dependencies = [
 
 [[package]]
 name = "pane-host-input"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3537,7 +3537,7 @@ dependencies = [
 
 [[package]]
 name = "pane-host-video"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "pane-im"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3576,7 +3576,7 @@ dependencies = [
 
 [[package]]
 name = "pane-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "postcard",
@@ -3586,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "pane-secure-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "tracing",
@@ -3595,7 +3595,7 @@ dependencies = [
 
 [[package]]
 name = "pane-transport"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3619,7 +3619,7 @@ dependencies = [
 
 [[package]]
 name = "paned"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ash",
