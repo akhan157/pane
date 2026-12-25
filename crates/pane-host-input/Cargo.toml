@@ -25,6 +25,7 @@ wayland-scanner = "0.31"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
+pane-secure-desktop = { path = "../pane-secure-desktop" }
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 tracing = "0.1"
 windows = { version = "0.62", features = [

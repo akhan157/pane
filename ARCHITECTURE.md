@@ -96,6 +96,7 @@ A device that was allowed has full control, like someone sitting at the PC, unti
 | `crates/pane-host-video` | capture, encoding, quality, virtual screens, separate desktops |
 | `crates/pane-host-audio`, `pane-audio` | recording; Opus and the jitter buffer |
 | `crates/pane-host-input`, `pane-im` | input, clipboard, text fields |
+| `crates/pane-secure-desktop` | lock screen and administrator prompts of Windows |
 | `crates/paned` | the daemon |
 | `crates/pane-app`, `pane-control` | the window and tray icon on the PC (Slint); its messages to the daemon |
 | `crates/pane-client`, `pane-android-core` | client logic; Android decoding, sound and JNI |
@@ -109,6 +110,14 @@ new system has to provide. The checks on GitHub build and test the shared code o
 Extra screens on Windows need an administrator, so they have a small service of their own
 (`pane-host-video/src/windows/extra/helper.rs`, `paned screen-helper`). `packaging/windows/driver.ps1`
 gets the driver and checks that it is the one we know.
+
+Windows keeps the page for the password and administrator prompts on a desktop that programs of the user
+cannot reach. `crates/pane-secure-desktop` gets there: a service (`paned secure-helper`) checks that the
+installed `paned.exe` is asking and starts a helper (`paned secure-hands`) in the session of the user. It
+runs as the system without its special rights, copies the picture into shared memory and presses keys. The
+daemon itself stays a program of the user. While the PC is locked, keys always go through. Prompts, and
+windows of programs that run as administrator, take them only if that was chosen when installing: other
+programs of the user can make the daemon do things, so this weakens what the prompts are for.
 
 Changing a message in `pane-proto` needs a new `PROTOCOL_VERSION`.
 

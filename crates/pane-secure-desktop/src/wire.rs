@@ -1,0 +1,235 @@
+//! What the daemon and the helper say to each other.
+
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::core::{PCWSTR, w};
+
+pub const PIPE: &str = r"\\.\pipe\pane-secure-desktop";
+
+/// What the daemon may do with it: read and write, but not what `GENERIC_WRITE` also stands for, which
+/// is to add an end of its own under the same name.
+pub const PIPE_RIGHTS: u32 = 0x0012_019b;
+/// The system may do everything, administrators and whoever sits at this PC have those rights.
+pub const PIPE_ACCESS: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;0x0012019b;;;BA)(A;;0x0012019b;;;IU)");
+
+/// The first byte tells what the connection is for.
+pub const HANDS: u8 = 1;
+pub const EYES: u8 = 2;
+
+/// Larger than any screen. Also keeps sizes far from overflowing.
+pub const LARGEST: i32 = 16384;
+
+/// Presses and moves that go together, at most. Longer texts take several.
+pub const MOST: usize = 256;
+const LEN: usize = 17;
+
+const MOUSE_FLAGS: u32 = MOUSEEVENTF_MOVE.0
+    | MOUSEEVENTF_ABSOLUTE.0
+    | MOUSEEVENTF_VIRTUALDESK.0
+    | MOUSEEVENTF_LEFTDOWN.0
+    | MOUSEEVENTF_LEFTUP.0
+    | MOUSEEVENTF_RIGHTDOWN.0
+    | MOUSEEVENTF_RIGHTUP.0
+    | MOUSEEVENTF_MIDDLEDOWN.0
+    | MOUSEEVENTF_MIDDLEUP.0
+    | MOUSEEVENTF_XDOWN.0
+    | MOUSEEVENTF_XUP.0
+    | MOUSEEVENTF_WHEEL.0
+    | MOUSEEVENTF_HWHEEL.0;
+const KEY_FLAGS: u32 =
+    KEYEVENTF_SCANCODE.0 | KEYEVENTF_EXTENDEDKEY.0 | KEYEVENTF_KEYUP.0 | KEYEVENTF_UNICODE.0;
+
+/// The number of inputs, then each of them.
+pub fn pack(inputs: &[INPUT]) -> Vec<u8> {
+    debug_assert!(inputs.len() <= MOST);
+    let mut out = Vec::with_capacity(2 + inputs.len() * LEN);
+    out.extend((inputs.len() as u16).to_le_bytes());
+    for input in inputs {
+        // SAFETY: the type says which one it is.
+        let (kind, [a, b, c, flags]) = unsafe {
+            if input.r#type == INPUT_MOUSE {
+                let m = input.Anonymous.mi;
+                (0, [m.dx as u32, m.dy as u32, m.mouseData, m.dwFlags.0])
+            } else {
+                let k = input.Anonymous.ki;
+                (1, [u32::from(k.wScan), 0, 0, k.dwFlags.0])
+            }
+        };
+        out.push(kind);
+        for n in [a, b, c, flags] {
+            out.extend(n.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// How many bytes follow a number of inputs, unless that is nonsense.
+pub fn length(count: [u8; 2]) -> Option<usize> {
+    let count = usize::from(u16::from_le_bytes(count));
+    (1..=MOST).contains(&count).then_some(count * LEN)
+}
+
+/// Only what `pack` makes: anything else in there is an attempt to break something.
+pub fn unpack(data: &[u8]) -> Option<Vec<INPUT>> {
+    if !data.len().is_multiple_of(LEN) {
+        return None;
+    }
+    data.as_chunks::<LEN>()
+        .0
+        .iter()
+        .map(|one| {
+            let n = |i: usize| u32::from_le_bytes(one[1 + i * 4..][..4].try_into().unwrap());
+            let flags = n(3);
+            match one[0] {
+                0 if flags & !MOUSE_FLAGS == 0 => Some(INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dx: n(0) as i32,
+                            dy: n(1) as i32,
+                            mouseData: n(2),
+                            dwFlags: MOUSE_EVENT_FLAGS(flags),
+                            ..Default::default()
+                        },
+                    },
+                }),
+                1 if flags & !KEY_FLAGS == 0 => Some(INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wScan: u16::try_from(n(0)).ok()?,
+                            dwFlags: KEYBD_EVENT_FLAGS(flags),
+                            ..Default::default()
+                        },
+                    },
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Lets go of a key or button.
+pub fn is_release(input: &INPUT) -> bool {
+    const UPS: u32 =
+        MOUSEEVENTF_LEFTUP.0 | MOUSEEVENTF_RIGHTUP.0 | MOUSEEVENTF_MIDDLEUP.0 | MOUSEEVENTF_XUP.0;
+    // SAFETY: the type says which one it is.
+    unsafe {
+        if input.r#type == INPUT_MOUSE {
+            input.Anonymous.mi.dwFlags.0 & UPS != 0
+        } else {
+            input.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum State {
+    /// The user's own desktop is in front, which needs no help.
+    Gone = 0,
+    Locked = 1,
+    Prompt = 2,
+}
+
+/// The answer to every request for a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub state: State,
+    /// Rows that changed: the first, and the one after the last.
+    pub rows: (u32, u32),
+    pub pointer: Option<(i32, i32)>,
+}
+
+pub const LOOK_LEN: usize = 18;
+
+impl Look {
+    pub fn pack(&self) -> [u8; LOOK_LEN] {
+        let mut out = [0; LOOK_LEN];
+        out[0] = self.state as u8;
+        out[1] = self.pointer.is_some().into();
+        let (x, y) = self.pointer.unwrap_or_default();
+        let numbers = [self.rows.0, self.rows.1, x as u32, y as u32];
+        for (to, n) in out[2..].as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+            to.copy_from_slice(&n.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn unpack(data: &[u8; LOOK_LEN]) -> Option<Self> {
+        let n = |i: usize| u32::from_le_bytes(data[2 + i * 4..][..4].try_into().unwrap());
+        Some(Self {
+            state: match data[0] {
+                0 => State::Gone,
+                1 => State::Locked,
+                2 => State::Prompt,
+                _ => return None,
+            },
+            rows: (n(0), n(1)),
+            pointer: (data[1] != 0).then_some((n(2) as i32, n(3) as i32)),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wScan: code,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn inputs_arrive_as_they_were() {
+        let click = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: -5,
+                    dy: 65535,
+                    mouseData: -120i32 as u32,
+                    dwFlags: MOUSEEVENTF_LEFTUP | MOUSEEVENTF_MOVE,
+                    ..Default::default()
+                },
+            },
+        };
+        let packed = pack(&[click, key(0x263a, KEYEVENTF_UNICODE)]);
+        let len = length([packed[0], packed[1]]).unwrap();
+        assert_eq!(len, packed.len() - 2);
+        let back = unpack(&packed[2..]).unwrap();
+        assert_eq!(pack(&back), packed);
+        assert!(is_release(&back[0]) && !is_release(&back[1]));
+    }
+
+    #[test]
+    fn nonsense_is_refused() {
+        assert_eq!(length([0, 0]), None);
+        assert_eq!(length((MOST as u16 + 1).to_le_bytes()), None);
+        assert!(unpack(&[0; LEN - 1]).is_none());
+        let good = pack(&[key(30, KEYEVENTF_SCANCODE)]);
+        for (at, value) in [(0, 2), (4, 1), (14, 0xff)] {
+            let mut bad = good[2..].to_vec();
+            bad[at] = value;
+            assert!(unpack(&bad).is_none(), "{at}");
+        }
+    }
+
+    #[test]
+    fn looks_arrive_as_they_were() {
+        let look = Look {
+            state: State::Prompt,
+            rows: (3, 900),
+            pointer: Some((-7, 12)),
+        };
+        assert_eq!(Look::unpack(&look.pack()), Some(look));
+        assert_eq!(Look::unpack(&[9; LOOK_LEN]), None);
+    }
+}

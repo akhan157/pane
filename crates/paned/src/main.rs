@@ -132,6 +132,16 @@ async fn main() -> Result<()> {
         Some("screen-install") => pane_host_video::extra_screen::install(),
         #[cfg(windows)]
         Some("screen-remove") => pane_host_video::extra_screen::remove(),
+        #[cfg(windows)]
+        Some("secure-helper") => pane_secure_desktop::serve(),
+        #[cfg(windows)]
+        Some("secure-hands") => pane_secure_desktop::help(rest),
+        #[cfg(windows)]
+        Some("secure-install") => {
+            pane_secure_desktop::install(rest.iter().any(|a| a == "--prompts"))
+        }
+        #[cfg(windows)]
+        Some("secure-remove") => pane_secure_desktop::remove(),
         Some("help" | "h") | None => {
             print!("{USAGE}");
             Ok(())

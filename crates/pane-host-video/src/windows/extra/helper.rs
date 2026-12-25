@@ -17,6 +17,8 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use pane_secure_desktop::registry;
+use pane_secure_desktop::service::{self, Access, PIPE_ACCESS};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_PropertyW,
     CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW,
@@ -30,21 +32,13 @@ use windows::Win32::Devices::Enumeration::Pnp::{
 };
 use windows::Win32::Devices::Properties::DEVPKEY_Device_HardwareIds;
 use windows::Win32::Foundation::{
-    CRYPT_E_EXISTS, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED,
-    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, HANDLE, HLOCAL,
-    LocalFree, WAIT_OBJECT_0,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    CRYPT_E_EXISTS, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Cryptography::{
     CERT_CONTEXT, CERT_OPEN_STORE_FLAGS, CERT_QUERY_ENCODING_TYPE, CERT_STORE_ADD_NEW,
     CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
     CertAddEncodedCertificateToStore, CertCloseStore, CertDeleteCertificateFromStore,
     CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
-};
-use windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -60,16 +54,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, w};
 
-use super::registry;
 use super::request::Request;
 
 pub const PIPE: &str = r"\\.\pipe\pane-screen";
 const SERVICE: PCWSTR = w!("PaneScreen");
-/// The system may do everything, administrators and whoever sits at this PC may ask.
-const PIPE_ACCESS: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;IU)");
-/// The system and administrators as usual, whoever sits at this PC may start it and see if it runs.
-const SERVICE_ACCESS: PCWSTR =
-    w!("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRP;;;IU)");
 const IDLE_END: Duration = Duration::from_secs(60);
 /// Time a client gets to send its request line or read a reply.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -482,42 +470,13 @@ fn answer(pipe: HANDLE) {
     drop(monitor);
 }
 
-struct Access(PSECURITY_DESCRIPTOR);
-
-impl Access {
-    fn new(text: PCWSTR) -> Result<Self> {
-        let mut made = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: a constant text. Freed on drop.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text,
-                SDDL_REVISION_1,
-                &mut made,
-                None,
-            )?;
-        }
-        Ok(Self(made))
-    }
-}
-
-impl Drop for Access {
-    fn drop(&mut self) {
-        // SAFETY: allocated by the conversion.
-        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
-    }
-}
-
 fn pipe() -> Result<HANDLE> {
     pipe_at(PIPE)
 }
 
 fn pipe_at(name: &str) -> Result<HANDLE> {
     let access = Access::new(PIPE_ACCESS)?;
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: access.0.0,
-        bInheritHandle: false.into(),
-    };
+    let attributes = access.attributes();
     // Nobody else may have taken the name, and overlapped I/O lets stalled requests time out.
     let mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED;
     // SAFETY: the attributes outlive the call.
@@ -554,62 +513,16 @@ pub fn serve() -> Result<()> {
 
 // ---- Asking for the service ----
 
-struct Service(SC_HANDLE);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        // SAFETY: opened by the functions below.
-        let _ = unsafe { CloseServiceHandle(self.0) };
-    }
-}
-
-fn manager(access: u32) -> Result<Service> {
-    // SAFETY: a plain call.
-    Ok(Service(unsafe { OpenSCManagerW(None, None, access)? }))
-}
-
-fn service(access: u32) -> Result<Service> {
-    let manager = manager(SC_MANAGER_CONNECT)?;
-    // SAFETY: the manager is open.
-    Ok(Service(unsafe {
-        OpenServiceW(manager.0, SERVICE, access)?
-    }))
-}
-
 /// Whether this PC can have extra screens.
 pub fn installed() -> bool {
-    service(SERVICE_QUERY_STATUS).is_ok() && !driver_in_use()
+    service::open(SERVICE, SERVICE_QUERY_STATUS).is_ok() && !driver_in_use()
 }
 
 pub fn start() -> Result<()> {
-    let service = service(SERVICE_START)?;
-    // SAFETY: the service is open.
-    match unsafe { StartServiceW(service.0, None) } {
-        Err(err) if err.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Err(err.into()),
-        _ => Ok(()),
-    }
+    service::start(SERVICE)
 }
 
 // ---- Setting it up, as administrator ----
-
-fn stop(service: &Service) -> Result<()> {
-    let mut status = SERVICE_STATUS::default();
-    // SAFETY: the service is open.
-    unsafe {
-        match ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) {
-            Err(err) if err.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
-            other => other?,
-        }
-        for _ in 0..100 {
-            QueryServiceStatus(service.0, &mut status)?;
-            if status.dwCurrentState == SERVICE_STOPPED {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-    bail!("the service for extra screens does not stop")
-}
 
 /// Trusts the maker of the driver for as long as this exists, unless this PC already did.
 struct Trust {
@@ -708,8 +621,8 @@ fn forget_driver(name: &str) {
 /// Makes extra screens possible on this PC. The driver is expected in `screen` next to the program.
 pub fn install() -> Result<()> {
     let folder = folder()?;
-    if let Ok(service) = service(SERVICE_STOP | SERVICE_QUERY_STATUS) {
-        stop(&service)?;
+    if let Ok(running) = service::open(SERVICE, SERVICE_STOP | SERVICE_QUERY_STATUS) {
+        service::stop(&running)?;
     }
     let before = registry::read(HKEY_LOCAL_MACHINE, OWN_KEY, OWN_DRIVER);
     let had = drivers();
@@ -722,65 +635,12 @@ pub fn install() -> Result<()> {
         }
     }
 
-    let command = HSTRING::from(format!(
-        "\"{}\" screen-helper",
-        std::env::current_exe()?.display()
-    ));
-    let title = w!("Pane extra screen");
-    let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
-    // SAFETY: all texts outlive the calls.
-    unsafe {
-        let made = CreateServiceW(
-            manager.0,
-            SERVICE,
-            title,
-            SERVICE_ALL_ACCESS,
-            SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_DEMAND_START,
-            SERVICE_ERROR_NORMAL,
-            &command,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        let service = match made {
-            Ok(made) => Service(made),
-            Err(err) if err.code() == ERROR_SERVICE_EXISTS.to_hresult() => {
-                let service = service(SERVICE_ALL_ACCESS)?;
-                ChangeServiceConfigW(
-                    service.0,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_DEMAND_START,
-                    SERVICE_ERROR_NORMAL,
-                    &command,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    title,
-                )?;
-                service
-            }
-            Err(err) => return Err(err).context("add the service"),
-        };
-        let about = HSTRING::from(
-            "Adds a screen in the shape of your phone while it is connected with Pane. Runs only then.",
-        );
-        let about = SERVICE_DESCRIPTIONW {
-            lpDescription: PWSTR(about.as_ptr().cast_mut()),
-        };
-        ChangeServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_DESCRIPTION,
-            Some(std::ptr::from_ref(&about).cast()),
-        )?;
-        let access = Access::new(SERVICE_ACCESS)?;
-        SetServiceObjectSecurity(service.0, DACL_SECURITY_INFORMATION, access.0)?;
-    }
-    Ok(())
+    service::create(
+        SERVICE,
+        w!("Pane extra screen"),
+        "Adds a screen in the shape of your phone while it is connected with Pane. Runs only then.",
+        "screen-helper",
+    )
 }
 
 /// Names of all drivers Windows keeps that did not come with it.
@@ -798,11 +658,7 @@ fn drivers() -> Vec<String> {
 
 /// Undoes `install`. Goes on when a step fails.
 pub fn remove() -> Result<()> {
-    if let Ok(service) = service(SERVICE_ALL_ACCESS) {
-        let _ = stop(&service);
-        // SAFETY: the service is open.
-        unsafe { DeleteService(service.0) }.context("remove the service")?;
-    }
+    service::delete(SERVICE)?;
     pnputil(&["/remove-device", DEVICE]);
     if let Some(driver) = registry::read(HKEY_LOCAL_MACHINE, OWN_KEY, OWN_DRIVER) {
         forget_driver(&driver);

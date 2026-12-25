@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::thread;
 
 use pane_proto::{ControlMessage, InputPurpose};
+use pane_secure_desktop::Shown;
 use tracing::{debug, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
@@ -39,6 +40,8 @@ struct Watcher {
     /// Its number for Windows.
     thread: u32,
     reports: Arc<Mutex<Reports>>,
+    /// The lock screen says nothing to programs of the user.
+    _apart: Arc<dyn Fn(Shown) + Send + Sync>,
 }
 
 impl TextFields {
@@ -102,11 +105,18 @@ impl Watcher {
                 }
             })
             .ok()?;
+        // Without a number it has ended already.
+        let thread = thread.recv().ok()?;
+        let apart = {
+            let reports = Arc::clone(reports);
+            move |shown| lock(&reports).apart(number, shown, thread)
+        };
+        apart(pane_secure_desktop::shown());
         Some(Self {
             number,
-            // Without a number it has ended already.
-            thread: thread.recv().ok()?,
+            thread,
             reports: Arc::clone(reports),
+            _apart: pane_secure_desktop::watch(apart),
         })
     }
 }
@@ -238,6 +248,22 @@ impl Reports {
             watcher: 0,
             generation: 0,
             field: None,
+        }
+    }
+
+    /// The password page has one field, which has the focus. Of prompts only some have one.
+    fn apart(&mut self, watcher: u32, shown: Shown, thread: u32) {
+        match shown {
+            Shown::Lock => self.report(watcher, Some((vec![-1], InputPurpose::Password))),
+            Shown::Prompt => self.report(watcher, None),
+            Shown::Desktop => {
+                if self.field.as_ref().is_some_and(|f| f.0 == [-1]) {
+                    self.report(watcher, None);
+                }
+                // Looks again at what has the focus there.
+                // SAFETY: plain message.
+                let _ = unsafe { PostThreadMessageW(thread, WM_TIMER, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 

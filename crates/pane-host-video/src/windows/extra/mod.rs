@@ -6,7 +6,6 @@
 
 mod arrange;
 mod helper;
-mod registry;
 mod request;
 
 use std::fs::{File, OpenOptions};
@@ -16,6 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use pane_secure_desktop::registry;
 use tracing::{debug, info};
 use windows::Win32::Devices::Display::{SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};

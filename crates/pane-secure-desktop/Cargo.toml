@@ -1,0 +1,28 @@
+[package]
+name = "pane-secure-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The lock screen and administrator prompts of Windows, for Pane"
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -3520,6 +3520,7 @@ dependencies = [
  "image",
  "libc",
  "pane-proto",
+ "pane-secure-desktop",
  "postcard",
  "serde",
  "thiserror 2.0.24",
@@ -3545,6 +3546,7 @@ dependencies = [
  "libc",
  "pane-host-input",
  "pane-proto",
+ "pane-secure-desktop",
  "pkg-config",
  "ruzstd",
  "thiserror 2.0.24",
@@ -3580,6 +3582,15 @@ dependencies = [
  "postcard",
  "serde",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "pane-secure-desktop"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "tracing",
+ "windows",
 ]
 
 [[package]]
@@ -3620,6 +3631,7 @@ dependencies = [
  "pane-host-input",
  "pane-host-video",
  "pane-proto",
+ "pane-secure-desktop",
  "pane-transport",
  "quinn",
  "serde_json",

@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use pane_proto::DamageRect;
+use pane_secure_desktop::{View, is_apart};
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -16,10 +17,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_RATIONAL,
 };
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DEVMODEW, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GdiFlush, SelectObject,
 };
-use windows::core::Interface;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DI_NORMAL, DrawIconEx, GetIconInfo, GetSystemMetrics, ICONINFO, IDC_ARROW, LoadCursorW,
+    SM_CXCURSOR, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
+use windows::core::{HSTRING, Interface};
 
 use super::convert::Turn;
 use super::{GpuImage, now_us, ticks_us};
@@ -30,9 +36,13 @@ use crate::frame::{
 
 /// How soon a request to stop is noticed while the screen is still.
 const WAIT_MS: u32 = 100;
-/// The lock screen and administrator prompts belong to another desktop. Until they are gone, how
-/// often to look.
+/// How often to look whether the screen is back.
 const RETRY: Duration = Duration::from_millis(250);
+/// The password page and administrator prompts are pictures without news of changes. How often to
+/// look at them: soon after a change, and when nothing happens for a while.
+const LOOK: Duration = Duration::from_millis(33);
+const LOOK_IDLE: Duration = Duration::from_millis(150);
+const IDLE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -340,6 +350,16 @@ impl PointerShape {
             hotspot: (info.HotSpot.x, info.HotSpot.y),
         }
     }
+
+    fn bitmap(&self) -> CapturedCursorBitmap<'_> {
+        CapturedCursorBitmap {
+            format: PixelFormat::Bgra,
+            width: self.width as u16,
+            height: self.height as u16,
+            stride: self.width as usize * 4,
+            pixels: &self.pixels,
+        }
+    }
 }
 
 pub struct Capture {
@@ -375,8 +395,24 @@ impl Capture {
             // SAFETY: a plain setting.
             let _ = unsafe { threads.SetMultithreadProtected(true) };
         }
-        let mut duplication = duplicate(&device, output).context("show the screen of this PC")?;
-        let (mode, turn, hz) = (duplication.mode, duplication.turn, duplication.refresh);
+        let mut duplication = match duplicate(&device, output) {
+            Ok(duplication) => Some(duplication),
+            Err(err) if is_apart() => {
+                debug!("Starting on the lock screen: {err}");
+                None
+            }
+            Err(err) => return Err(err).context("show the screen of this PC"),
+        };
+        let mut view = match &duplication {
+            Some(_) => None,
+            None => Some(open_view(output).context("The PC is locked. Unlock it there first.")?),
+        };
+        // Not known before the desktop is there.
+        let mut known = duplication.as_ref().map(|d| (d.mode, d.turn));
+        let mhz = match duplication.as_ref().map(|d| d.refresh) {
+            Some(hz) => hz.Numerator * 1000 / hz.Denominator.max(1),
+            None => refresh_mhz(output),
+        };
         let (rect, all) = (output.rect, desktop());
         let info = ScreenInfo {
             logical_width: rect.width,
@@ -393,16 +429,13 @@ impl Capture {
                 desktop_w: all.width,
                 desktop_h: all.height,
             },
-            refresh_mhz: match hz.Numerator * 1000 / hz.Denominator.max(1) {
-                0 => 60_000,
-                mhz => mhz,
-            },
+            refresh_mhz: if mhz == 0 { 60_000 } else { mhz },
         };
         info!(
             output = output.name,
             width = rect.width,
             height = rect.height,
-            ?turn,
+            locked = view.is_some(),
             "Showing a monitor"
         );
         let stop = Arc::new(AtomicBool::new(false));
@@ -415,18 +448,14 @@ impl Capture {
                 let mut seq = 0;
                 let mut whole = true;
                 while !stopped.load(Ordering::SeqCst) {
-                    match step(
-                        &mut duplication,
-                        &mut pointer,
-                        &mut seq,
-                        &mut whole,
-                        &mut on_frame,
-                    ) {
-                        Ok(()) => continue,
-                        Err(err) => debug!("Lost the screen: {err}"),
+                    if let Some(current) = &mut duplication {
+                        match step(current, &mut pointer, &mut seq, &mut whole, &mut on_frame) {
+                            Ok(()) => continue,
+                            Err(err) => debug!("Lost the screen: {err}"),
+                        }
                     }
                     // Another desktop is in front, or the monitor changed.
-                    drop(duplication);
+                    drop(duplication.take());
                     let again = loop {
                         if stopped.load(Ordering::SeqCst) {
                             return;
@@ -434,14 +463,33 @@ impl Capture {
                         if desktop() != all {
                             break None;
                         }
+                        if is_apart() {
+                            let result = match view.take() {
+                                Some(view) => Ok(view),
+                                None => open_view(&output),
+                            }
+                            .and_then(|view| {
+                                show_apart(view, rect, &stopped, &mut seq, &mut on_frame)
+                            });
+                            if let Err(err) = result {
+                                debug!("The desktop in front cannot be shown: {err:#}");
+                                thread::sleep(RETRY);
+                            }
+                            continue;
+                        }
+                        view = None;
                         match duplicate(&device, &output) {
                             Ok(again) => break Some(again),
                             Err(err) if err.code() == DXGI_ERROR_DEVICE_REMOVED => break None,
-                            Err(_) => thread::sleep(RETRY),
+                            // Right after a prompt it takes a moment.
+                            Err(_) => thread::sleep(RETRY / 10),
                         }
                     };
-                    match again.filter(|a| (a.mode, a.turn) == (mode, turn)) {
-                        Some(again) => duplication = again,
+                    match again.filter(|a| known.is_none_or(|k| k == (a.mode, a.turn))) {
+                        Some(again) => {
+                            known = Some((again.mode, again.turn));
+                            duplication = Some(again);
+                        }
                         None => {
                             warn!("The monitor changed or went away");
                             return on_ended();
@@ -465,6 +513,154 @@ impl Drop for Capture {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+fn open_view(output: &Output) -> Result<View> {
+    let r = output.rect;
+    View::open(r.x, r.y, r.width, r.height)
+}
+
+fn refresh_mhz(output: &Output) -> u32 {
+    let name = HSTRING::from(format!(r"\\.\{}", output.name));
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: the size is set.
+    let known = unsafe { EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut mode) };
+    // 0 and 1 stand for whatever the monitor likes best.
+    if known.as_bool() && mode.dmDisplayFrequency > 1 {
+        mode.dmDisplayFrequency * 1000
+    } else {
+        0
+    }
+}
+
+/// Shows the password page or a prompt until it is gone.
+fn show_apart(
+    mut view: View,
+    rect: Rect,
+    stopped: &AtomicBool,
+    seq: &mut u64,
+    on_frame: &mut impl FnMut(&CapturedFrame<'_>),
+) -> Result<()> {
+    let arrow = arrow();
+    let mut first = true;
+    let mut last_at = None;
+    let mut changed = Instant::now();
+    while !stopped.load(Ordering::SeqCst) {
+        let began = Instant::now();
+        let capture_us = now_us();
+        let Some(picture) = view.look()? else {
+            return Ok(());
+        };
+        let rows = if first {
+            (0, rect.height)
+        } else {
+            picture.rows
+        };
+        let news = rows.0 < rows.1;
+        let moved = picture.pointer != last_at;
+        if news || moved || first {
+            changed = began;
+            last_at = picture.pointer;
+            let at = picture.pointer.unwrap_or_default();
+            let hotspot = arrow.as_ref().map_or((0, 0), |a| a.hotspot);
+            *seq += 1;
+            on_frame(&CapturedFrame {
+                capture_us,
+                pts_ns: capture_us * 1000,
+                seq: *seq,
+                width: rect.width,
+                height: rect.height,
+                format: PixelFormat::Bgrx,
+                pixels: if news {
+                    CapturedPixels::Cpu {
+                        data: picture.pixels,
+                        stride: picture.stride as u32,
+                    }
+                } else {
+                    CapturedPixels::None
+                },
+                has_damage_meta: true,
+                damage: if news {
+                    vec![DamageRect {
+                        x: 0,
+                        y: rows.0 as u16,
+                        width: rect.width as u16,
+                        height: (rows.1 - rows.0) as u16,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                cursor: Some(CapturedCursor {
+                    id: 1,
+                    x: at.0,
+                    y: at.1,
+                    hotspot_x: hotspot.0 as i16,
+                    hotspot_y: hotspot.1 as i16,
+                    visible: picture.pointer.is_some(),
+                    bitmap: arrow.as_ref().filter(|_| first).map(PointerShape::bitmap),
+                }),
+            });
+            first = false;
+        }
+        let pace = if changed.elapsed() < IDLE {
+            LOOK
+        } else {
+            LOOK_IDLE
+        };
+        thread::sleep(pace.saturating_sub(began.elapsed()));
+    }
+    Ok(())
+}
+
+/// The usual pointer. Which one the other desktop has is not worth asking for.
+fn arrow() -> Option<PointerShape> {
+    // SAFETY: everything made here is given back, and the bitmap has the size that is read.
+    unsafe {
+        let cursor = LoadCursorW(None, IDC_ARROW).ok()?;
+        let mut about = ICONINFO::default();
+        GetIconInfo(cursor.into(), &mut about).ok()?;
+        for bitmap in [about.hbmMask, about.hbmColor] {
+            let _ = DeleteObject(bitmap.into());
+        }
+        let size = GetSystemMetrics(SM_CXCURSOR).clamp(16, 256);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size,
+                // From top to bottom.
+                biHeight: -size,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let made = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        let shape = made.ok().and_then(|bitmap| {
+            let before = SelectObject(dc, bitmap.into());
+            let drawn = DrawIconEx(dc, 0, 0, cursor.into(), size, size, 0, None, DI_NORMAL);
+            let _ = GdiFlush();
+            let len = (size * size * 4) as usize;
+            let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            // Old pointers without transparency would be invisible. The phone keeps the last one then.
+            let visible = drawn.is_ok() && pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+            visible.then_some(PointerShape {
+                pixels,
+                width: size as u32,
+                height: size as u32,
+                hotspot: (about.xHotspot as i32, about.yHotspot as i32),
+            })
+        });
+        let _ = DeleteDC(dc);
+        shape
     }
 }
 
@@ -511,13 +707,7 @@ fn step(
             .shape
             .as_ref()
             .filter(|_| new_shape)
-            .map(|s| CapturedCursorBitmap {
-                format: PixelFormat::Bgra,
-                width: s.width as u16,
-                height: s.height as u16,
-                stride: s.width as usize * 4,
-                pixels: &s.pixels,
-            }),
+            .map(PointerShape::bitmap),
     });
     let damage = match &texture {
         Some(_) if std::mem::take(whole) => vec![duplication.everything()],

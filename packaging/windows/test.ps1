@@ -85,6 +85,29 @@ $idle.Dispose()
 Soon "screen is gone again" { (Screens) -eq 0 }
 Stop-Service PaneScreen # It is the same program as the daemon.
 
+Check "lock screen service only runs when needed" ((Get-Service PaneSecureDesktop).Status -eq "Stopped")
+Check "administrator prompts are off" (!(Get-ItemProperty HKLM:\SOFTWARE\Pane -ErrorAction Ignore).AnswerPrompts)
+Start-Service PaneSecureDesktop
+$squatted = $false
+try {
+    $s = New-Object IO.Pipes.NamedPipeServerStream "pane-secure-desktop", "InOut", 5
+    $s.Dispose()
+    $squatted = $true
+} catch {}
+Check "lock screen pipe cannot be squatted" (!$squatted)
+# Only the daemon may use it, and this is another program. It gets no helper and no answer.
+$rights = [IO.Pipes.PipeAccessRights]"ReadWrite"
+$stranger = New-Object IO.Pipes.NamedPipeClientStream ".", "pane-secure-desktop", $rights, "None", "Anonymous", "None"
+$stranger.Connect(10000)
+$turnedAway = $false
+try {
+    $stranger.Write([byte[]](,2 + ,0 * 16), 0, 17)
+    $turnedAway = $stranger.Read((New-Object byte[] 8), 0, 8) -eq 0
+} catch { $turnedAway = $true }
+$stranger.Dispose()
+Check "other programs get no helper" ($turnedAway -and @(Get-Process paned).Count -eq 1)
+Stop-Service PaneSecureDesktop
+
 # What the app does when it is switched on.
 if (!(Test-Path $run)) { $null = New-Item $run }
 Set-ItemProperty $run "Pane service" "`"$dir\pane-app.exe`" --serve"
@@ -97,7 +120,7 @@ Stop-Process -Id $before -Force
 Soon "comes back after a crash" { NewDaemon $before }
 
 $before = (Daemon).Id
-Start-Service PaneScreen # An upgrade has to end this too.
+Start-Service PaneScreen, PaneSecureDesktop # An upgrade has to end these too.
 Install
 Soon "runs again after an upgrade" { NewDaemon $before }
 Check "still one driver" ((Drivers) -eq 1)
@@ -107,6 +130,6 @@ $null = Run "$dir\unins000.exe"
 Soon "files are gone" { !(Test-Path $dir) }
 Check "firewall rule is gone" (@(Rules).Count -eq 0)
 Check "driver is gone" ((Drivers) -eq $driversBefore)
-Check "service is gone" (!(Get-Service PaneScreen -ErrorAction Ignore))
+Check "services are gone" (!(Get-Service PaneScreen, PaneSecureDesktop -ErrorAction Ignore))
 Check "nothing runs" (!(Get-Process paned, pane-app -ErrorAction Ignore))
 Check "nothing starts at login" (!(Get-Item $run).Property.Where({ $_ -like "Pane*" }))
