@@ -76,7 +76,10 @@ impl Identity {
     }
 
     fn from_key_pair(host_name: &str, key_pair: rcgen::KeyPair) -> Result<Self> {
+        // Certificate names are ASCII only, device names are not ("José's Phone"). Peers check
+        // the fingerprint, never the name, so one that does not fit is left out.
         let mut sans = vec![host_name.to_string(), "localhost".to_string()];
+        sans.retain(|name| name.is_ascii());
         sans.dedup();
         let params = rcgen::CertificateParams::new(sans)?;
         let cert = params.self_signed(&key_pair)?;
@@ -539,6 +542,21 @@ mod tests {
     use bytes::Bytes;
     use pane_proto::VideoFrameHeader;
     use pane_proto::{FrameKind, MouseButton};
+
+    #[tokio::test]
+    async fn any_device_name_gets_a_key_that_connects() {
+        let pc = Identity::generate("Büro-PC").unwrap();
+        let server = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &pc).unwrap();
+        let addr = server.local_addr().unwrap();
+        for name in ["José\u{2019}s Phone", "手机", "Plain Phone"] {
+            let phone = Identity::generate(name).unwrap();
+            let client = make_client_endpoint(pc.fingerprint_sha256, &phone).unwrap();
+            let attempt = client.connect(addr, "pane").unwrap();
+            let (arrived, conn) =
+                tokio::join!(async { server.accept().await.unwrap().await }, attempt);
+            assert!(arrived.is_ok() && conn.is_ok(), "{name}");
+        }
+    }
 
     #[tokio::test]
     async fn only_keys_like_ours_are_checked() {
