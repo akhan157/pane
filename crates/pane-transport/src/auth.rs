@@ -61,7 +61,7 @@ impl ClientStore {
 
     fn writing(&self) -> Result<Writing<'_>> {
         let guard = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::create_dir_all(&self.dir)?;
+        crate::create_private_dir(&self.dir)?;
         let file = std::fs::File::create(self.dir.join("clients.lock"))?;
         file.lock().context("lock the list of devices")?;
         Ok(Writing {
@@ -229,7 +229,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
 }
 
 fn write_json<T: Serialize>(dir: &Path, path: &Path, value: &[T]) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
+    crate::create_private_dir(dir)?;
     write_private_file(path, &serde_json::to_vec_pretty(value)?)
 }
 

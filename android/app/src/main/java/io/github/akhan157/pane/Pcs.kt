@@ -20,7 +20,15 @@ data class Pc(
     val lastUsed: Long = 0,
     /** One bit for each mode the PC said it has. */
     val modes: Int = ALL_MODES,
+    /** `address:port` where the PC was also found. Apart from [addresses], so that they cannot displace those. */
+    val learned: List<String> = emptyList(),
 ) {
+    /**
+     * That the key belongs to the user's PC is known from its link or from using it before. A PC that
+     * was only found on the network can be anyone's.
+     */
+    val confirmed get() = token != null || lastUsed > 0
+
     fun has(mode: Int) = modes and (1 shl mode) != 0
 
     /** Without the chosen mode, the PC shows what comes closest. */
@@ -46,6 +54,8 @@ data class Offer(
     val fingerprint: String,
     val token: String?,
 ) {
+    val endpoints get() = addresses.map { "$it:$port" }
+
     companion object {
         fun fromLink(text: String): Offer? {
             val link = Regex("pane://\\S+", RegexOption.IGNORE_CASE).find(text)?.value ?: return null
@@ -78,8 +88,49 @@ object PcList {
             port = offer.port,
             token = offer.token ?: known?.token,
             modes = known?.modes ?: Pc.ALL_MODES,
+            // Another key has to be confirmed again.
+            lastUsed = known?.lastUsed ?: 0,
+            learned = known?.learned ?: emptyList(),
         ) ?: Pc(offer.fingerprint, offer.name, offer.addresses, offer.port, token = offer.token)
         return listOf(pc) + pcs.filter { it != known && it != replace }
+    }
+
+    /**
+     * Where to look for [pc], best first. Anyone can announce its key on the network, so what is
+     * announced now is tried as well, and nothing more. Those with a port of their own are hearsay.
+     */
+    fun candidates(pc: Pc, announced: List<Offer>): List<String> {
+        val saved = pc.addresses.map { "$it:${pc.port}" }.toSet()
+        val now = announced.filter { it.fingerprint == pc.fingerprint }.flatMap { it.endpoints }.distinct() - saved
+        // On the same network, which is the fastest. The PC was at some of them before.
+        val near = now.filter { !onTailscale(it) }.sortedBy { it !in pc.learned }.take(MOST_ANNOUNCED)
+        val (far, home) = (pc.addresses + (pc.learned - saved)).partition(::onTailscale)
+        // Every address before those of Tailscale costs time away from home.
+        val old = home.filter { it !in pc.addresses }.drop(1)
+        return (near + (home - old.toSet()) + far + old + now.filter(::onTailscale).take(MOST_ANNOUNCED)).distinct()
+    }
+
+    private fun onTailscale(endpoint: String) = tailscale(endpoint.substringBefore(':')) != null
+
+    /**
+     * The PC has proven its key at [remote]. The Tailscale address announced from there is most likely
+     * its own, for when Tailscale was installed after pairing. If not, it is only tried in vain.
+     */
+    fun learn(pc: Pc, remote: String, announced: List<Offer>): Pc {
+        val saved = pc.addresses.map { "$it:${pc.port}" }
+        val also = announced.find { it.fingerprint == pc.fingerprint && remote in it.endpoints }?.endpoints ?: emptyList()
+        return pc.copy(learned = ((listOf(remote) + also + pc.learned).distinct() - saved.toSet()).take(MOST_LEARNED))
+    }
+
+    private const val MOST_ANNOUNCED = 3
+    private const val MOST_LEARNED = 4
+
+    /** The Tailscale address a PC announces, if it is one. Never a name, which would be looked up. */
+    fun tailscale(text: String?): String? = text?.takeIf {
+        val parts = it.split('.').map { part -> part.takeIf { p -> p.length in 1..3 && p.all { c -> c in '0'..'9' } }?.toInt() }
+        parts.size == 4 && parts.all { part -> part != null && part < 256 } && parts[0] == 100 && parts[1] in 64..127 &&
+            // Not 0100, which some take for 64.
+            parts.joinToString(".") == it
     }
 
     fun toJson(pcs: List<Pc>): String = JSONArray().apply {
@@ -89,7 +140,7 @@ object PcList {
                 .put("addresses", JSONArray(pc.addresses)).put("port", pc.port)
                 .put("mode", pc.mode).put("screen", pc.screen ?: JSONObject.NULL)
                 .put("token", pc.token ?: JSONObject.NULL).put("lastUsed", pc.lastUsed)
-                .put("modes", pc.modes)
+                .put("modes", pc.modes).put("learned", JSONArray(pc.learned))
         )
     }.toString()
 
@@ -108,6 +159,7 @@ object PcList {
                 token = if (o.isNull("token")) null else o.getString("token"),
                 lastUsed = o.optLong("lastUsed"),
                 modes = o.optInt("modes", Pc.ALL_MODES),
+                learned = o.optJSONArray("learned")?.let { l -> List(l.length(), l::getString) } ?: emptyList(),
             )
         }
     }.getOrDefault(emptyList())

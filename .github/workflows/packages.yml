@@ -36,15 +36,17 @@ jobs:
           fedora*) dnf install -y --setopt=install_weak_deps=False git gcc gcc-c++ clang-devel cmake make pkgconf rpm-build tar xz ffmpeg-free-devel pipewire-devel libva-devel libglvnd-devel wayland-devel libxkbcommon-devel fontconfig-devel ;;
           *) apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates build-essential libclang-dev clang cmake pkg-config dpkg-dev libavcodec-dev libavutil-dev libpipewire-0.3-dev libva-dev libegl-dev libgles-dev libwayland-dev libxkbcommon-dev libfontconfig-dev ;;
           esac
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain $RUST
+          curl -fsSLO https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+          echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init" | sha256sum -c
+          chmod +x rustup-init && ./rustup-init -y --profile minimal --default-toolchain $RUST && rm rustup-init
           echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { key: "${{ matrix.name }}" }
       - run: packaging/build.sh
         shell: bash
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pane-${{ matrix.name }}
           path: target/packages/*
@@ -64,8 +66,8 @@ jobs:
     container: ${{ matrix.image }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with: { name: "pane-${{ matrix.name }}", path: package }
       - run: packaging/test.sh package
         shell: bash
@@ -74,12 +76,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: packaging/windows/build.ps1
       - run: packaging/windows/test.ps1 (Get-Item target/packages/*.exe).FullName
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pane-windows
           path: target/packages/*

@@ -13,13 +13,14 @@ use pane_host_video::KeptDesktop;
 use pane_proto::ControlMessage;
 use pane_transport::auth::ClientStore;
 use pane_transport::{CLOSE_NORMAL, CLOSE_REPLACED, CLOSE_UNAUTHORIZED, clip, write_private_file};
-use tokio::sync::{Notify, Semaphore, broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::desktop::Approver;
 use crate::files::{Files, Taildrop};
 use crate::pairing::Pairing;
+use crate::strangers::Strangers;
 
 /// How long an isolated desktop outlives its last connection.
 pub const DESKTOP_KEEP: Duration = Duration::from_secs(30 * 60);
@@ -64,7 +65,7 @@ pub struct Host {
     /// The last one copied on the main desktop. Outlives a session, as it does on the phone.
     pub image: Arc<Mutex<Option<CopiedImage>>>,
     /// Bounds devices that have connected but not proven they are allowed to.
-    pub strangers: Semaphore,
+    pub strangers: Strangers,
     active: tokio::sync::Mutex<Option<Active>>,
     kept: Mutex<HashMap<[u8; 32], Kept>>,
     next_epoch: AtomicU32,
@@ -144,7 +145,7 @@ impl Host {
             focus,
             copied,
             image,
-            strangers: Semaphore::new(8),
+            strangers: Strangers::new(),
             active: tokio::sync::Mutex::new(None),
             kept: Mutex::new(HashMap::new()),
             next_epoch: AtomicU32::new(1),

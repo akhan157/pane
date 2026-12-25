@@ -83,6 +83,11 @@ pub fn transfer(t: &Transfer) -> String {
         }
         Some(why) => format!("The file did not get to {}. {why}", t.device),
         None if t.sent == t.files => format!("Sent {} to {}.", files(t.files), t.device),
+        None if t.waiting => format!(
+            "{} does not take the file yet. On a phone, unlock it and open Tailscale: in its settings, \
+             under “Permissions”, “Taildrop directory access” needs a folder.",
+            t.device
+        ),
         None if t.files > 1 => {
             format!(
                 "Sending file {} of {} to {}…",
@@ -125,9 +130,12 @@ mod tests {
             device: "Fold7".into(),
             files: 3,
             sent: 1,
+            waiting: false,
             failed: None,
         };
         assert_eq!(transfer(&t), "Sending file 2 of 3 to Fold7…");
+        t.waiting = true;
+        assert!(transfer(&t).starts_with("Fold7 does not take the file yet."));
         t.failed = Some("No.".into());
         assert_eq!(transfer(&t), "1 of 3 files went to Fold7. No.");
         (t.sent, t.failed) = (3, None);

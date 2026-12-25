@@ -57,7 +57,7 @@ class Nearby(context: Context, private val changed: (List<Offer>) -> Unit) {
             unwatch(name)
             val callback = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceUpdated(info: NsdServiceInfo) {
-                    val address = info.hostAddresses.let { all -> all.find { it is Inet4Address } ?: all.firstOrNull() }
+                    val address = info.hostAddresses.find { it is Inet4Address }
                     main.post { add(name, info, address?.hostAddress) }
                 }
 
@@ -73,7 +73,7 @@ class Nearby(context: Context, private val changed: (List<Offer>) -> Unit) {
             nsd?.resolveService(info, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, error: Int) = Unit
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    val address = info.host?.hostAddress
+                    val address = info.host?.takeIf { it is Inet4Address }?.hostAddress
                     main.post { add(name, info, address) }
                 }
             })
@@ -91,7 +91,7 @@ class Nearby(context: Context, private val changed: (List<Offer>) -> Unit) {
         fun text(key: String) = info.attributes[key]?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
         val fingerprint = text("fp")?.lowercase()?.takeIf { it.length == 64 } ?: return
         address ?: return
-        found[name] = Offer(text("host") ?: name, listOfNotNull(address, text("ts")).distinct(), info.port, fingerprint, null)
+        found[name] = Offer(text("host") ?: name, listOfNotNull(address, PcList.tailscale(text("ts"))).distinct(), info.port, fingerprint, null)
         changed(found.values.toList())
     }
 

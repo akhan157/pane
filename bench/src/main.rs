@@ -78,6 +78,7 @@ fn pane(uri: &str, kind: Kind, secs: u64, label: &str) -> anyhow::Result<()> {
             display: DisplayPreference::MirrorPhysical,
             mirror_output: None,
             pair_token: uri.token,
+            known: true,
             audio: None,
             audio_on: false,
         },

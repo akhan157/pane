@@ -35,7 +35,8 @@ use crate::desktop::Decision;
 use crate::host::Host;
 use crate::system::KeepAwake;
 
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// For each message, so that nobody holds a place for long without a word.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(4);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Plenty for a hello.
 const MAX_STRANGER_MSG_BYTES: usize = 64 * 1024;
@@ -85,7 +86,7 @@ async fn admit(
     let _slot = if host.clients.is_enrolled(&client) {
         None
     } else {
-        let slot = host.strangers.try_acquire();
+        let slot = host.strangers.wait(conn.remote_address().ip());
         Some(slot.context("too many devices waiting for authorization")?)
     };
     let (mut tx, mut rx) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi())
@@ -125,22 +126,42 @@ async fn admit(
         None => false,
     };
     if !has_token {
+        let from = conn.remote_address().ip();
+        if let Some(pause) = host.strangers.pause(from) {
+            info!(device = %name, "Asks too often");
+            let message = match pause.as_secs().div_ceil(60) {
+                1 => "This device has asked too often. Wait a minute.".into(),
+                n => format!("This device has asked too often. Wait {n} minutes."),
+            };
+            let kind = SessionErrorKind::NotAuthorized;
+            refuse(conn, tx, kind, message, CLOSE_UNAUTHORIZED).await;
+            return Ok(None);
+        }
         let ask = async {
             // Before the code can be known, so that nobody can try many of them.
             let Some(turn) = host.approver.turn().await else {
                 return Ok(Decision::Busy);
             };
+            // Several of them may have waited for this turn.
+            if host.strangers.pause(from).is_some() {
+                return Ok(Decision::Busy);
+            }
+            let question = host.strangers.asking(from);
             let nonce = pairing_nonce()?;
             let commitment = commit_to(&nonce);
-            write_control(&mut tx, &ControlMessage::AuthCommit { commitment }).await?;
+            tell(&mut tx, &ControlMessage::AuthCommit { commitment }).await?;
             let ControlMessage::AuthNonce { nonce: theirs } = decode_body(&hear(&mut rx).await?)?
             else {
                 bail!("expected a number, got another message");
             };
             let code = pairing_code(&host.fingerprint, &client, &nonce, &theirs);
-            info!(device = %name, %code, "Unknown device asks to connect");
-            write_control(&mut tx, &ControlMessage::AuthPending { nonce }).await?;
-            Ok(turn.ask(&name, &code, APPROVAL_TIMEOUT).await)
+            info!(device = %name, "Unknown device asks to connect");
+            tell(&mut tx, &ControlMessage::AuthPending { nonce }).await?;
+            let decision = turn.ask(&name, &code, APPROVAL_TIMEOUT).await;
+            if decision == Decision::Allowed {
+                question.allowed();
+            }
+            Ok(decision)
         };
         let decision = tokio::select! {
             decision = ask => decision?,
@@ -174,6 +195,13 @@ async fn hear(rx: &mut quinn::RecvStream) -> Result<Vec<u8>> {
         .context("the device went silent")?
 }
 
+/// To a device that is not authorized yet. It decides how much it takes, which can be nothing.
+async fn tell(tx: &mut SendStream, msg: &ControlMessage) -> Result<()> {
+    tokio::time::timeout(HELLO_TIMEOUT, write_control(tx, msg))
+        .await
+        .context("the device does not listen")?
+}
+
 /// Delivers a final error message, then closes.
 async fn refuse(
     conn: &quinn::Connection,
@@ -182,7 +210,7 @@ async fn refuse(
     message: String,
     code: u32,
 ) {
-    let _ = write_control(&mut tx, &ControlMessage::SessionError { kind, message }).await;
+    let _ = tell(&mut tx, &ControlMessage::SessionError { kind, message }).await;
     let _ = tx.finish();
     // Closing at once could overtake the message.
     let _ = tokio::time::timeout(Duration::from_secs(2), tx.stopped()).await;
@@ -398,7 +426,8 @@ async fn run(
         flow: Mutex::new(flow),
         telemetry: Mutex::new(FrameTelemetry::new()),
         epoch: AtomicU32::new(0),
-        isolated: AtomicBool::new(false),
+        // Known from the start: what is copied before the stream begins may not get through either.
+        isolated: AtomicBool::new(is_isolated(hello.display, pane_host_video::offers())),
         image: Mutex::new(None),
     });
 
@@ -657,6 +686,11 @@ async fn pump_video(
     }
 }
 
+pub(crate) fn is_isolated(display: DisplayPreference, offers: Offers) -> bool {
+    let shown = sane_display(display, offers);
+    matches!(shown, DisplayPreference::IsolatedVirtual { .. })
+}
+
 /// What comes closest to `display` on a PC that has `offers`, in a size the encoder accepts. A
 /// client learns what this PC has only once it is connected.
 pub(crate) fn sane_display(display: DisplayPreference, offers: Offers) -> DisplayPreference {
@@ -724,6 +758,9 @@ impl Session {
     ) -> bool {
         let display = sane_display(display, pane_host_video::offers());
         let isolated = matches!(display, DisplayPreference::IsolatedVirtual { .. });
+        if isolated {
+            self.shared.isolated.store(true, Ordering::SeqCst);
+        }
         let running = self.stop_stream().await;
 
         let epoch = self.host.next_epoch();

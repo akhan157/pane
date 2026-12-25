@@ -191,8 +191,12 @@ class StreamView(context: Context, private val host: Host) : ViewGroup(context) 
         private var visible = false
 
         fun add(id: Int, bitmap: Bitmap, hotX: Int, hotY: Int) {
+            shapes.remove(id)
             shapes[id] = Shape(bitmap, hotX, hotY)
-            if (shapes.size > 64) shapes.remove(shapes.keys.first())
+            // Some systems have very large ones.
+            while (shapes.size > 64 || (shapes.size > 1 && shapes.values.sumOf { it.bitmap.byteCount } > 8 * 1024 * 1024)) {
+                shapes.remove(shapes.keys.first())
+            }
             invalidate()
         }
 

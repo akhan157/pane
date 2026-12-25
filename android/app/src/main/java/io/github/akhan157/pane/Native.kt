@@ -66,7 +66,7 @@ object Native {
 
     @JvmStatic external fun connect(
         id: Int, keyFile: String, deviceName: String, addresses: Array<String>, port: Int,
-        fingerprint: String, token: String?, mode: Int, width: Int, height: Int, refreshMhz: Int,
+        fingerprint: String, token: String?, known: Boolean, mode: Int, width: Int, height: Int, refreshMhz: Int,
         scale: Int, output: String?, decoders: IntArray, sound: Boolean,
     ): String?
 
@@ -91,6 +91,9 @@ object Native {
     @JvmStatic external fun clipboardImage(id: Int, mime: String)
     /** Gets an image of the PC into the file [path]. Blocks. */
     @JvmStatic external fun fetchImage(id: Int, path: String): Boolean
+
+    /** `address:port` where the PC has proven its key. Null while not connected. */
+    @JvmStatic external fun remote(): String?
 
     /** `[round trip µs, fps * 10, kbit/s, encode µs, decode µs, total latency µs]` */
     @JvmStatic external fun stats(): IntArray

@@ -49,6 +49,8 @@ fn a_mode_the_pc_lacks_becomes_the_closest_it_has() {
     assert_eq!(shown(separate, has(true, true)), separate);
     assert_eq!(shown(separate, has(true, false)), extra);
     assert_eq!(shown(separate, has(false, false)), MirrorPhysical);
+    assert!(session::is_isolated(separate, has(true, true)));
+    assert!(!session::is_isolated(separate, has(true, false)));
     assert_eq!(shown(extra, has(true, false)), extra);
     assert_eq!(shown(extra, has(false, true)), MirrorPhysical);
     assert_eq!(shown(MirrorPhysical, has(true, true)), MirrorPhysical);
@@ -119,7 +121,7 @@ impl TestHost {
             while let Some(incoming) = endpoint.accept().await {
                 let host = Arc::clone(&host);
                 tokio::spawn(async move {
-                    if let Ok(conn) = incoming.await {
+                    if let Some(conn) = host.strangers.shake_hands(incoming).await {
                         let _ = session::handle_connection(conn, host).await;
                     }
                 });
@@ -137,6 +139,18 @@ impl TestHost {
     }
 }
 
+fn hello(token: Option<String>) -> ClientHello {
+    ClientHello {
+        protocol_version: PROTOCOL_VERSION,
+        device_name: "Test phone".into(),
+        decoders: vec![VideoCodec::Hevc.into(), VideoCodec::H264.into()],
+        display: DisplayPreference::MirrorPhysical,
+        mirror_output: None,
+        pair_token: token,
+        audio: false,
+    }
+}
+
 struct Phone {
     conn: Connection,
     tx: SendStream,
@@ -150,16 +164,7 @@ impl Phone {
         let endpoint = make_client_endpoint(host.fingerprint, id).unwrap();
         let conn = endpoint.connect(host.addr, "pane").unwrap().await.unwrap();
         let (mut tx, rx) = conn.open_bi().await.unwrap();
-        let hello = ClientHello {
-            protocol_version: PROTOCOL_VERSION,
-            device_name: "Test phone".into(),
-            decoders: vec![VideoCodec::Hevc.into(), VideoCodec::H264.into()],
-            display: DisplayPreference::MirrorPhysical,
-            mirror_output: None,
-            pair_token: token,
-            audio: false,
-        };
-        write_control(&mut tx, &ControlMessage::ClientHello(hello))
+        write_control(&mut tx, &ControlMessage::ClientHello(hello(token)))
             .await
             .unwrap();
         let keys = [host.fingerprint, id.fingerprint_sha256];
@@ -293,6 +298,76 @@ async fn strangers_cannot_send_much() {
     tx.write_all(&(1024 * 1024u32).to_be_bytes()).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
     closed.expect("the PC waits for all of it");
+}
+
+#[tokio::test]
+async fn silent_strangers_do_not_keep_places_for_long() {
+    let host = TestHost::start(Decision::Allowed);
+    let id = Identity::generate("silent").unwrap();
+    let endpoint = make_client_endpoint(host.fingerprint, &id).unwrap();
+    let mut silent = Vec::new();
+    for _ in 0..12 {
+        silent.push(endpoint.connect(host.addr, "pane").unwrap().await.unwrap());
+    }
+    // From the same address, so this one has to wait as well, but only for them to be cut off.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let token = host.clients.create_token(60).unwrap();
+    let phone = Identity::generate("phone").unwrap();
+    Phone::connect(&host, &phone, Some(token))
+        .await
+        .hello()
+        .await;
+}
+
+/// One that takes no data, so that nothing can be sent to it.
+#[tokio::test]
+async fn a_deaf_stranger_does_not_keep_others_from_pairing() {
+    let host = TestHost::start(Decision::Allowed);
+    let id = Identity::generate("deaf").unwrap();
+    let mut transport = quinn::TransportConfig::default();
+    transport.stream_receive_window(0u32.into());
+    transport.keep_alive_interval(Some(Duration::from_secs(1)));
+    let mut config = pane_transport::make_client_config(host.fingerprint, &id).unwrap();
+    config.transport_config(Arc::new(transport));
+    let endpoint = make_client_endpoint(host.fingerprint, &id).unwrap();
+    let conn = endpoint.connect_with(config, host.addr, "pane").unwrap();
+    let conn = conn.await.unwrap();
+    let (mut tx, _rx) = conn.open_bi().await.unwrap();
+    write_control(&mut tx, &ControlMessage::ClientHello(hello(None)))
+        .await
+        .unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(12), conn.closed()).await;
+    closed.expect("the PC waits for it for ever");
+
+    let phone = Identity::generate("phone").unwrap();
+    let mut phone = Phone::connect(&host, &phone, None).await;
+    phone.code().await;
+    phone.hello().await;
+}
+
+#[tokio::test]
+async fn whoever_is_refused_again_and_again_has_to_wait() {
+    let host = TestHost::start(Decision::Denied);
+    let id = Identity::generate("phone").unwrap();
+    for _ in 0..4 {
+        let mut phone = Phone::connect(&host, &id, None).await;
+        phone.code().await;
+        assert!(matches!(
+            phone.next().await,
+            ControlMessage::SessionError { .. }
+        ));
+    }
+    let mut phone = Phone::connect(&host, &id, None).await;
+    match phone.next().await {
+        ControlMessage::SessionError { kind, message } => {
+            assert_eq!(kind, SessionErrorKind::NotAuthorized);
+            assert!(message.contains("too often"), "{message}");
+        }
+        other => panic!("asked again: {other:?}"),
+    }
+    // A link still works.
+    let token = host.clients.create_token(60).unwrap();
+    Phone::connect(&host, &id, Some(token)).await.hello().await;
 }
 
 #[tokio::test]
@@ -558,6 +633,7 @@ mod app {
             display: DisplayPreference::MirrorPhysical,
             mirror_output: None,
             pair_token: None,
+            known: true,
             audio: None,
             audio_on: false,
         };
@@ -683,7 +759,7 @@ case "$1 $2" in
     done ;;
 "file cp")
     [ "$4" = 100.64.0.9: ] || { echo "unknown target" >&2; exit 1; }
-    case "$3" in *slow*) exec sleep 60 ;; esac
+    case "$3" in *slow*) echo '# warning: phone is not replying; trying anyway' >&2; exec sleep 60 ;; esac
     cp "$3" out/ ;;
 esac
 "#;
@@ -870,6 +946,7 @@ esac
             .await;
         assert!(failed(&mut app).await.contains("is a folder"));
         app.send(send(vec![file("slow")])).await;
+        app.state(|s| transfer(s).is_some_and(|t| t.waiting)).await;
         app.send(send(vec![file("c.txt")])).await;
         assert!(failed(&mut app).await.contains("still being sent"));
         app.send(Request::StopSending).await;

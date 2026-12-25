@@ -28,9 +28,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - run: pacman -Syu --noconfirm --needed base-devel git clang cmake pkgconf rustup ffmpeg pipewire libva libglvnd zstd wayland libxkbcommon fontconfig python cargo-deny && rm -rf /var/cache/pacman/pkg
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $RUST --profile minimal -c clippy,rustfmt && rustup default $RUST
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       # Known vulnerabilities, licenses that do not go with the GPL, unusual sources.
       - run: cargo deny check && cd bench && cargo deny --config ../deny.toml check advisories
@@ -43,9 +43,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install $env:RUST --profile minimal && rustup default $env:RUST
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --exclude pane-im --exclude pane-android-core --locked
       # Uses the clipboard of whoever runs it.
       - run: cargo test -p pane-host-input --locked -- --ignored
@@ -56,17 +56,17 @@ jobs:
     env:
       NDK: 28.2.13676358
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - run: rustup toolchain install $RUST --profile minimal -t aarch64-linux-android && rustup default $RUST
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-37.2" >/dev/null
       - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK scripts/build-android-ndk.sh
       # Unsigned: the signing key stays on the development PC.
       - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
         working-directory: android
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pane-android-unsigned
           path: android/app/build/outputs/apk/release/*.apk

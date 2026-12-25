@@ -156,7 +156,7 @@ impl Identity {
         }
 
         if let Some(parent) = key_path.parent() {
-            std::fs::create_dir_all(parent)
+            create_private_dir(parent)
                 .with_context(|| format!("create identity dir {}", parent.display()))?;
         }
 
@@ -204,6 +204,14 @@ fn write_file_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         std::fs::rename(&tmp, path)
     };
     write().with_context(|| format!("write {}", path.display()))
+}
+
+/// Creates a directory only the current user can look into. One that exists stays as it is.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(dir)
 }
 
 /// Atomically writes a file only the current user can read.
@@ -309,6 +317,10 @@ impl ClientCertVerifier for AnyClientIdentity {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        // The only kind of key Pane makes. Others can be large, and slow to check.
+        if dss.scheme != SignatureScheme::ED25519 {
+            return Err(rustls::Error::General("not a key of Pane".into()));
+        }
         rustls::crypto::verify_tls13_signature(
             message,
             cert,
@@ -318,9 +330,7 @@ impl ClientCertVerifier for AnyClientIdentity {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.crypto_provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        vec![SignatureScheme::ED25519]
     }
 }
 
@@ -462,7 +472,10 @@ impl Listeners {
     }
 }
 
-pub fn make_client_endpoint(pinned_sha256: [u8; 32], identity: &Identity) -> Result<Endpoint> {
+pub fn make_client_config(
+    pinned_sha256: [u8; 32],
+    identity: &Identity,
+) -> Result<quinn::ClientConfig> {
     let provider = crypto_provider();
     let verifier = Arc::new(PinnedCertVerifier {
         expected_sha256: pinned_sha256,
@@ -482,7 +495,11 @@ pub fn make_client_endpoint(pinned_sha256: [u8; 32], identity: &Identity) -> Res
         quinn::crypto::rustls::QuicClientConfig::try_from(tls)?,
     ));
     client_config.transport_config(build_transport_config());
+    Ok(client_config)
+}
 
+pub fn make_client_endpoint(pinned_sha256: [u8; 32], identity: &Identity) -> Result<Endpoint> {
+    let client_config = make_client_config(pinned_sha256, identity)?;
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse()?)?;
     endpoint.set_default_client_config(client_config);
     Ok(endpoint)
@@ -522,6 +539,36 @@ mod tests {
     use bytes::Bytes;
     use pane_proto::VideoFrameHeader;
     use pane_proto::{FrameKind, MouseButton};
+
+    #[tokio::test]
+    async fn only_keys_like_ours_are_checked() {
+        let pc = Identity::generate("pc").unwrap();
+        let server = make_server_endpoint("127.0.0.1:0".parse().unwrap(), &pc).unwrap();
+        let addr = server.local_addr().unwrap();
+        let ecdsa = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let ecdsa = Identity::from_key_pair("phone", ecdsa).unwrap();
+        for (phone, welcome) in [(ecdsa, false), (Identity::generate("phone").unwrap(), true)] {
+            let client = make_client_endpoint(pc.fingerprint_sha256, &phone).unwrap();
+            let attempt = client.connect(addr, "pane").unwrap();
+            let (arrived, _conn) = tokio::join!(
+                async { server.accept().await.unwrap().await.is_ok() },
+                attempt
+            );
+            assert_eq!(arrived, welcome);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keys_and_names_are_out_of_sight_of_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = std::env::temp_dir().join(format!("pane-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        Identity::load_or_generate(&top.join("pane/identity.der"), "x").unwrap();
+        let dir = std::fs::metadata(top.join("pane")).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn host_identity_persists_and_reloads_same_fingerprint() {

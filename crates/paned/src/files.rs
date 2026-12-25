@@ -184,7 +184,9 @@ impl Files {
     async fn receive_batch(&self, wanted: &mut watch::Receiver<bool>) -> Result<()> {
         std::fs::create_dir_all(&self.arriving)
             .with_context(|| format!("{} cannot be written to", self.folder.display()))?;
-        let log = std::fs::File::create(&self.log)?;
+        // Names what others who use this PC need not know.
+        pane_transport::write_private_file(&self.log, b"")?;
+        let log = std::fs::OpenOptions::new().append(true).open(&self.log)?;
         let mut args: Vec<&OsStr> = ["file", "get", "--wait", "--verbose", "--conflict=rename"]
             .map(OsStr::new)
             .into();
@@ -311,6 +313,7 @@ impl Files {
                 device: target.name,
                 files: paths.len(),
                 sent: 0,
+                waiting: false,
                 failed: None,
             });
         });
@@ -320,6 +323,7 @@ impl Files {
                 let result = files.send_one(address, &path).await;
                 files.change(|state| {
                     if let Some(transfer) = &mut state.transfer {
+                        transfer.waiting = false;
                         match &result {
                             Ok(()) => transfer.sent += 1,
                             Err(err) => transfer.failed = Some(format!("{err:#}")),
@@ -340,8 +344,25 @@ impl Files {
             IpAddr::V4(ip) => format!("{ip}:"),
             IpAddr::V6(ip) => format!("[{ip}]:"),
         };
-        let output = self.command(["file", "cp", path, &to])?.output().await?;
-        ensure!(output.status.success(), explain(&output.stderr));
+        let mut command = self.command(["file", "cp", path, &to])?;
+        let mut child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stderr = child.stderr.take().context("no stderr")?;
+        let (mut said, mut waiting) = (Vec::new(), false);
+        while stderr.read_buf(&mut said).await? > 0 {
+            // It keeps trying after that.
+            if !waiting && String::from_utf8_lossy(&said).contains("is not replying") {
+                waiting = true;
+                self.change(|state| {
+                    if let Some(transfer) = &mut state.transfer {
+                        transfer.waiting = true;
+                    }
+                });
+            }
+        }
+        ensure!(child.wait().await?.success(), explain(&said));
         Ok(())
     }
 

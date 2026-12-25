@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,12 +33,15 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(2500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// QUIC waits ever longer between attempts, so after a loss it is quicker to start afresh.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the other addresses get once something at one of them has turned out not to be the PC.
+const REFUSED_TIMEOUT: Duration = Duration::from_secs(3);
 const BETTER_ROUTE_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long to keep trying after an established session is lost.
 const RECONNECT_FOR: Duration = Duration::from_secs(90);
 
 pub struct ClientConfig {
-    /// Every address the PC may have, most preferred first.
+    /// Every address the PC may have, most preferred first. One with a port of its own is hearsay from
+    /// the network: it is tried as well, but whatever answers there says nothing about the PC.
     pub addresses: Vec<String>,
     pub port: u16,
     pub host_fingerprint: [u8; 32],
@@ -48,6 +52,9 @@ pub struct ClientConfig {
     pub display: DisplayPreference,
     pub mirror_output: Option<String>,
     pub pair_token: Option<String>,
+    /// The user has made sure that this key belongs to their PC. If not, the session ends with
+    /// [`EndReason::Unconfirmed`] once the PC would let this device in, and nothing is exchanged.
+    pub known: bool,
     /// Where desktop sound goes, and whether to ask for it from the start.
     pub audio: Option<Arc<dyn AudioSink>>,
     pub audio_on: bool,
@@ -67,6 +74,8 @@ pub enum EndReason {
     Replaced,
     /// The PC ended the session or could not provide a picture.
     HostError,
+    /// The PC lets this device in, but the user has not said that it is theirs.
+    Unconfirmed,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +218,7 @@ struct Inner {
     addresses: Vec<String>,
     port: u16,
     host_fingerprint: [u8; 32],
+    known: bool,
     identity: Identity,
     device_name: String,
     audio: Option<Arc<dyn AudioSink>>,
@@ -246,6 +256,7 @@ impl Client {
             addresses: config.addresses,
             port: config.port,
             host_fingerprint: config.host_fingerprint,
+            known: config.known,
             identity: config.identity,
             device_name: config.device_name,
             audio: config.audio,
@@ -343,6 +354,13 @@ impl Client {
         self.inner.network_changed.notify_one();
     }
 
+    /// Where the PC was reached, which has proven its key there.
+    pub fn remote(&self) -> Option<SocketAddr> {
+        lock(&self.inner.live)
+            .as_ref()
+            .map(|l| l.conn.remote_address())
+    }
+
     pub fn stats(&self) -> Stats {
         let rtt = lock(&self.inner.live)
             .as_ref()
@@ -398,15 +416,11 @@ impl Inner {
         let mut route: Option<Route> = None;
         let (reason, message) = loop {
             let mut streamed = false;
-            let timeout = if lost_since.is_some() {
-                RECONNECT_TIMEOUT
-            } else {
-                CONNECT_TIMEOUT
-            };
+            let again = lost_since.is_some();
             let outcome = tokio::select! {
                 biased;
                 _ = stop.wait_for(|s| *s) => Outcome::Final(EndReason::Closed, String::new()),
-                outcome = Arc::clone(&self).connect_and_run(route.take(), timeout, &mut streamed) => outcome,
+                outcome = Arc::clone(&self).connect_and_run(route.take(), again, &mut streamed) => outcome,
             };
             let live = lock(&self.live).take();
             if let Some(live) = live {
@@ -480,32 +494,46 @@ impl Inner {
         self.events.on_event(ClientEvent::Ended { reason, message });
     }
 
-    /// Tries all addresses, giving earlier ones a head start. The first to answer wins.
+    /// Tries all addresses, giving earlier ones a head start. The first where the PC proves its key
+    /// wins. Whatever else answers there says nothing about the other addresses.
     async fn connect(&self, addresses: &[String], timeout: Duration) -> Result<Route, Outcome> {
         let endpoint =
             make_client_endpoint(self.host_fingerprint, &self.identity).map_err(Outcome::Lost)?;
         let mut attempts = JoinSet::new();
         let mut knock = tokio::time::interval(KNOCK_INTERVAL);
         let mut worst: Option<Outcome> = None;
+        let mut refused = HashSet::new();
+        let hearsay = |i: usize| addresses[i].parse::<SocketAddr>().is_ok();
+        // Those at the front share one head start, however many somebody has made up.
+        let shared = (0..addresses.len()).take_while(|i| hearsay(*i)).count();
+        let head_start =
+            |i: usize| ADDRESS_STAGGER * i.saturating_sub(shared.saturating_sub(1)) as u32;
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);
         loop {
-            if attempts.is_empty()
-                && let Some(outcome @ Outcome::Final(..)) = worst
+            if !refused.is_empty()
+                && refused.len() == addresses.len()
+                && let Some(outcome) = worst
             {
                 return Err(outcome);
             }
             let result = tokio::select! {
-                _ = knock.tick(), if !matches!(worst, Some(Outcome::Final(..))) => {
+                _ = knock.tick() => {
                     for (i, address) in addresses.iter().enumerate() {
+                        if refused.contains(&i) {
+                            continue;
+                        }
                         let (endpoint, address, port) =
                             (endpoint.clone(), address.clone(), self.port);
+                        let wait = head_start(i);
                         attempts.spawn(async move {
-                            tokio::time::sleep(ADDRESS_STAGGER * i as u32).await;
-                            let addr = resolve(&address, port).await?;
-                            let attempt = endpoint.connect(addr, "pane")?;
-                            let conn = tokio::time::timeout(ATTEMPT_TIMEOUT, attempt).await??;
-                            Ok::<_, anyhow::Error>((conn, i))
+                            tokio::time::sleep(wait).await;
+                            let attempt = async {
+                                let addr = resolve(&address, port).await?;
+                                let attempt = endpoint.connect(addr, "pane")?;
+                                Ok(tokio::time::timeout(ATTEMPT_TIMEOUT, attempt).await??)
+                            };
+                            (i, attempt.await)
                         });
                     }
                     continue;
@@ -514,18 +542,27 @@ impl Inner {
                 _ = &mut deadline => None,
             };
             match result {
-                Some(Ok(Ok((conn, rank)))) => {
+                Some(Ok((rank, Ok(conn)))) => {
                     return Ok(Route {
                         endpoint,
                         conn,
                         rank,
                     });
                 }
-                Some(Ok(Err(err))) => {
+                Some(Ok((i, Err(err)))) => {
                     debug!("Address failed: {err:#}");
                     let outcome = classify(err);
-                    // A definite answer explains more than another address timing out.
-                    if worst.is_none() || matches!(outcome, Outcome::Final(..)) {
+                    if matches!(outcome, Outcome::Final(..)) && hearsay(i) {
+                        refused.insert(i);
+                    } else if matches!(outcome, Outcome::Final(..)) {
+                        refused.insert(i);
+                        let others = head_start(addresses.len());
+                        let soon = tokio::time::Instant::now() + REFUSED_TIMEOUT + others;
+                        let soon = soon.min(deadline.deadline());
+                        deadline.as_mut().reset(soon);
+                        // Explains more than another address timing out.
+                        worst = Some(outcome);
+                    } else if worst.is_none() {
                         worst = Some(outcome);
                     }
                 }
@@ -542,13 +579,20 @@ impl Inner {
     async fn connect_and_run(
         self: Arc<Self>,
         route: Option<Route>,
-        timeout: Duration,
+        again: bool,
         streamed: &mut bool,
     ) -> Outcome {
+        let timeout = if again {
+            RECONNECT_TIMEOUT
+        } else {
+            CONNECT_TIMEOUT
+        };
         let route = match route {
             Some(route) => route,
             None => match self.connect(&self.addresses, timeout).await {
                 Ok(route) => route,
+                // On another network, something else may have an address the PC has at home.
+                Err(Outcome::Final(_, message)) if again => return Outcome::Lost(anyhow!(message)),
                 Err(outcome) => return outcome,
             },
         };
@@ -608,16 +652,18 @@ impl Inner {
 
         // Aborted when this function returns.
         let mut tasks = JoinSet::new();
-        tasks.spawn(read_streams(conn.clone(), Arc::clone(&video)));
-        tasks.spawn(read_datagrams(
-            conn.clone(),
-            Arc::clone(&video),
-            Arc::clone(&self.events),
-            self.audio.clone(),
-        ));
-        tasks.spawn(Arc::clone(&video).watch_gaps());
-        let events = Arc::clone(&self.events);
-        tasks.spawn(clip::serve(conn.clone(), move |id| events.read_image(id)));
+        if self.known {
+            tasks.spawn(read_streams(conn.clone(), Arc::clone(&video)));
+            tasks.spawn(read_datagrams(
+                conn.clone(),
+                Arc::clone(&video),
+                Arc::clone(&self.events),
+                self.audio.clone(),
+            ));
+            tasks.spawn(Arc::clone(&video).watch_gaps());
+            let events = Arc::clone(&self.events);
+            tasks.spawn(clip::serve(conn.clone(), move |id| events.read_image(id)));
+        }
         let (in_tx, mut in_rx) = mpsc::channel(64);
         tasks.spawn(async move {
             loop {
@@ -651,6 +697,10 @@ impl Inner {
                 msg = in_rx.recv() => {
                     let Some(msg) = msg else { return Err(anyhow!("control stream ended")) };
                     match msg? {
+                        // Whether it showed a question first proves nothing: it can say what it likes.
+                        ControlMessage::ServerHello(_) if !self.known => {
+                            return Ok(Outcome::Final(EndReason::Unconfirmed, String::new()));
+                        }
                         ControlMessage::ServerHello(hello) => {
                             codec = hello.selected_codec;
                             if !*streamed {
@@ -707,7 +757,8 @@ impl Inner {
                             };
                             return Ok(Outcome::Final(reason, message));
                         }
-                        other => self.on_message(other),
+                        other if self.known => self.on_message(other),
+                        _ => {}
                     }
                 }
                 _ = video.codec_failed.notified() => {
@@ -818,6 +869,9 @@ impl Inner {
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddr> {
+    if let Ok(addr) = host.parse() {
+        return Ok(addr);
+    }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return Ok(SocketAddr::new(ip, port));
     }

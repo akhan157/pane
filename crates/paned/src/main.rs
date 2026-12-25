@@ -6,6 +6,7 @@ mod files;
 mod host;
 mod pairing;
 mod session;
+mod strangers;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod system;
@@ -312,18 +313,16 @@ async fn serve(opts: ServeOptions) -> Result<()> {
                 let host = Arc::clone(&host);
                 sessions.spawn(async move {
                     let remote = incoming.remote_address();
-                    match incoming.await {
-                        Ok(conn) => {
-                            if let Err(err) = session::handle_connection(conn.clone(), host).await {
-                                // Phones also connect just to compare routes.
-                                if matches!(conn.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == CLOSE_NORMAL.into()) {
-                                    debug!(%remote, "Connection ended: {err:#}");
-                                } else {
-                                    warn!(%remote, "Connection ended: {err:#}");
-                                }
-                            }
+                    let Some(conn) = host.strangers.shake_hands(incoming).await else {
+                        return;
+                    };
+                    if let Err(err) = session::handle_connection(conn.clone(), host).await {
+                        // Phones also connect just to compare routes.
+                        if matches!(conn.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == CLOSE_NORMAL.into()) {
+                            debug!(%remote, "Connection ended: {err:#}");
+                        } else {
+                            warn!(%remote, "Connection ended: {err:#}");
                         }
-                        Err(err) => debug!(%remote, "Handshake failed: {err}"),
                     }
                 });
             }

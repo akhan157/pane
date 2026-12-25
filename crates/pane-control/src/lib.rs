@@ -64,6 +64,8 @@ pub struct Transfer {
     pub device: String,
     pub files: usize,
     pub sent: usize,
+    /// The device is there but does not take the file. It still may.
+    pub waiting: bool,
     /// Why it ended early, in words.
     pub failed: Option<String>,
 }

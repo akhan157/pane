@@ -10,7 +10,8 @@
 <img src="pair.png" width="560" alt="Pane on the PC, showing a code to scan">
 
 If both are on the same Wi-Fi you can skip the code: the PC appears in the app by itself. Tap it, and the
-PC asks whether to let the phone in. Only allow it if both show the same number.
+PC asks whether to let the phone in. Only allow it if both show the same number. The phone then asks you to
+confirm that it was your PC, because on a shared Wi-Fi another device could use its name.
 
 To connect from anywhere, install [Tailscale](https://tailscale.com) on the PC and the phone and sign in to
 the same account on both. Pane finds the way by itself, also when you leave the Wi-Fi while connected.
@@ -58,8 +59,10 @@ Pane. To send one to the PC, share it to Tailscale on the phone; it lands in the
 - **The PC does not answer.** Is it on and awake? Is "Let phones connect" on in Pane on the PC? If a firewall is
   active, [let Pane through](../README.md#install). Away from home, Tailscale has to be connected on both.
 - **The PC is not in the list.** Some networks keep devices apart, guest Wi-Fi for example. Use the code.
-- **A file does not reach the phone.** Tailscale on the phone needs a folder for it: in its settings, under
-  "Permissions", look for "Taildrop directory access".
+- **A file does not reach the phone.** Tailscale on the phone needs a folder for received files. Open it there,
+  tap your picture or initial, then "Permissions", "Taildrop directory access", "Pick a different directory".
+  Android does not allow the Downloads folder itself, but one inside it. This is only needed once, and what you
+  tried to send meanwhile arrives by itself.
 - **Versions do not match.** Update Pane on both sides.
 - **The picture is broken or black.** Settings in the app has a switch for an older kind of video.
 - **Anything else.** `journalctl --user -u pane` on the PC says what happened. It can contain names and addresses of

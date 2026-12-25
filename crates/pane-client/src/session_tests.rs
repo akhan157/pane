@@ -83,6 +83,15 @@ impl Pc {
         addresses: [&str; 2],
         sink: Arc<Sink>,
     ) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
+        self.start(addresses, sink, true)
+    }
+
+    fn start(
+        &self,
+        addresses: [&str; 2],
+        sink: Arc<Sink>,
+        known: bool,
+    ) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let config = ClientConfig {
             addresses: addresses.map(String::from).to_vec(),
@@ -94,6 +103,7 @@ impl Pc {
             display: DisplayPreference::MirrorPhysical,
             mirror_output: None,
             pair_token: Some("t".into()),
+            known,
             audio: None,
             audio_on: false,
         };
@@ -445,4 +455,110 @@ async fn works_out_the_code_itself() {
     assert_eq!(shown, Some(expected));
     // A PC that changes its mind after it has seen the number of this device.
     assert_eq!(code_shown(commit_to(&[7; 32]), [8; 32]).await.0, None);
+}
+
+/// Anyone on the network can announce the PC's key with an address of their own.
+#[tokio::test]
+async fn an_impostor_at_one_address_does_not_hide_the_pc() {
+    let pc = Pc::new();
+    let other = Pc::new();
+    let fake = other.endpoint.local_addr().unwrap().to_string();
+    let accept = tokio::spawn(async move {
+        while let Some(incoming) = other.endpoint.accept().await {
+            let _ = incoming.await;
+        }
+    });
+    let (client, mut events) = pc.client_for([&fake, "127.0.0.1"], Arc::default());
+    let mut a = pc.accept().await;
+    a.greet(1).await;
+    assert!(matches!(next(&mut events).await, ClientEvent::Streaming(_)));
+    assert_eq!(client.remote(), Some(pc.endpoint.local_addr().unwrap()));
+
+    // Nor while the PC is away for a moment.
+    a.conn.close(CLOSE_SHUTDOWN.into(), b"restarting");
+    pc.endpoint.set_server_config(None);
+    assert!(matches!(next(&mut events).await, ClientEvent::Reconnecting));
+    let ended = async {
+        loop {
+            if let ClientEvent::Ended { reason, .. } = events.recv().await.unwrap() {
+                return reason;
+            }
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), ended).await;
+    assert!(ended.is_err(), "ended: {ended:?}");
+    accept.abort();
+}
+
+/// A fake PC can also pretend that somebody has allowed this device.
+#[tokio::test]
+async fn nothing_is_exchanged_with_a_pc_the_user_has_not_confirmed() {
+    for asks in [false, true] {
+        let pc = Pc::new();
+        let sink = Arc::new(Sink::default());
+        let (client, mut events) = pc.start(["192.0.2.1", "127.0.0.1"], Arc::clone(&sink), false);
+        let mut a = pc.accept().await;
+        let text = "planted".into();
+        write_control(&mut a.tx, &ControlMessage::ClipboardText { text })
+            .await
+            .unwrap();
+        if asks {
+            let nonce = [7; 32];
+            let commitment = commit_to(&nonce);
+            write_control(&mut a.tx, &ControlMessage::AuthCommit { commitment })
+                .await
+                .unwrap();
+            write_control(&mut a.tx, &ControlMessage::AuthPending { nonce })
+                .await
+                .unwrap();
+        }
+        a.greet(1).await;
+        a.video(1, 1, false).await;
+        client.send(ControlMessage::ClipboardText {
+            text: "secret".into(),
+        });
+        if asks {
+            let event = next(&mut events).await;
+            assert!(
+                matches!(event, ClientEvent::AwaitingApproval { .. }),
+                "{event:?}"
+            );
+        }
+        match next(&mut events).await {
+            ClientEvent::Ended { reason, .. } => assert_eq!(reason, EndReason::Unconfirmed),
+            other => panic!("{other:?}"),
+        }
+        assert!(lock(&sink.feedback).is_none() && lock(&sink.frames).is_empty());
+        while let Ok(msg) = read_control(&mut a.rx).await {
+            assert!(matches!(msg, ControlMessage::AuthNonce { .. }), "{msg:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn hearsay_neither_delays_nor_explains_anything() {
+    let other = Pc::new();
+    let fake = other.endpoint.local_addr().unwrap().to_string();
+    let accept = tokio::spawn(async move {
+        while let Some(incoming) = other.endpoint.accept().await {
+            let _ = incoming.await;
+        }
+    });
+    // The PC comes up later than a wrong key would allow for.
+    let mut pc = Pc::new();
+    let port = pc.endpoint.local_addr().unwrap().port();
+    let late = format!("127.0.0.2:{port}").parse().unwrap();
+    let (_client, _events) = pc.client_for([&fake, "127.0.0.2"], Arc::default());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    pc.endpoint = make_server_endpoint(late, &pc.identity).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), pc.accept())
+        .await
+        .expect("still looking");
+
+    let (_client, mut events) = pc.client_for([&fake, "192.0.2.1"], Arc::default());
+    match next(&mut events).await {
+        ClientEvent::Ended { reason, .. } => assert_eq!(reason, EndReason::Unreachable),
+        other => panic!("{other:?}"),
+    }
+    accept.abort();
 }

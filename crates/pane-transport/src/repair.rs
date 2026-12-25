@@ -162,6 +162,8 @@ struct Partial {
     /// Frame length and number of repair packets, known once one has arrived.
     layout: Option<(usize, usize)>,
     delivered: bool,
+    /// Held in `chunks` and `repairs`.
+    bytes: usize,
 }
 
 /// Puts frames together from whatever arrives first. Each frame is returned once.
@@ -173,6 +175,8 @@ pub struct FrameAssembler {
 }
 
 const MAX_PARTIAL: usize = 128;
+/// More than two of the largest frames there may be.
+const MAX_PARTIAL_BYTES: usize = 48 * 1024 * 1024;
 
 impl FrameAssembler {
     fn entry(&mut self, stream: u64, now: Instant) -> &mut Partial {
@@ -185,7 +189,19 @@ impl FrameAssembler {
             repairs: BTreeMap::new(),
             layout: None,
             delivered: false,
+            bytes: 0,
         })
+    }
+
+    /// Makes room for `more` bytes of `stream` at the cost of the oldest others.
+    fn make_room(&mut self, stream: u64, more: usize) {
+        let mut held: usize = self.partial.values().map(|p| p.bytes).sum();
+        while held + more > MAX_PARTIAL_BYTES {
+            let Some(oldest) = self.partial.keys().copied().find(|s| *s != stream) else {
+                return;
+            };
+            held -= self.partial.remove(&oldest).map_or(0, |p| p.bytes);
+        }
     }
 
     pub fn on_chunk(
@@ -195,10 +211,12 @@ impl FrameAssembler {
         data: Bytes,
         now: Instant,
     ) -> Option<ReceivedFrame> {
+        self.make_room(stream, data.len());
         let partial = self.entry(stream, now);
         if partial.delivered {
             return None;
         }
+        partial.bytes += data.len();
         partial.chunks.push((offset, data));
         partial.try_repair()
     }
@@ -250,6 +268,7 @@ impl FrameAssembler {
         {
             return None;
         }
+        self.make_room(stream, symbol);
         let partial = self.entry(stream, now);
         if partial.delivered {
             return None;
@@ -260,7 +279,9 @@ impl FrameAssembler {
             return None;
         }
         partial.layout = Some((len, count as usize));
-        partial.repairs.insert(index, payload);
+        if partial.repairs.insert(index, payload).is_none() {
+            partial.bytes += symbol;
+        }
         partial.try_repair()
     }
 }
@@ -328,6 +349,7 @@ impl Partial {
         self.delivered = true;
         self.chunks.clear();
         self.repairs.clear();
+        self.bytes = 0;
         Some(ReceivedFrame {
             header,
             payload: data.slice(4 + header_len..),
@@ -410,6 +432,38 @@ mod tests {
             panic!()
         };
         a.on_repair(stream, len, index, count, payload, Instant::now())
+    }
+
+    #[test]
+    fn unfinished_frames_do_not_fill_the_memory() {
+        let mut a = FrameAssembler::default();
+        let piece = Bytes::from(vec![0; 1024 * 1024]);
+        for stream in 0..100 {
+            for i in 0..4 {
+                a.on_chunk(
+                    stream,
+                    i * piece.len() as u64,
+                    piece.clone(),
+                    Instant::now(),
+                );
+            }
+            let held: usize = a
+                .partial
+                .values()
+                .flat_map(|p| &p.chunks)
+                .map(|c| c.1.len())
+                .sum();
+            assert!(held <= MAX_PARTIAL_BYTES);
+        }
+        // Finished ones do not count, however many there are.
+        let (_, all) = frame(3 * 1024 * 1024);
+        a.on_chunk(200, 0, all.slice(..1000), Instant::now());
+        for stream in 201..260 {
+            a.on_chunk(stream, 0, all.clone(), Instant::now());
+            assert!(a.on_stream_end(stream).is_some());
+        }
+        a.on_chunk(200, 1000, all.slice(1000..), Instant::now());
+        assert!(a.on_stream_end(200).is_some());
     }
 
     #[test]

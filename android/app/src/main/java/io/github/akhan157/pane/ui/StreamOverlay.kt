@@ -87,6 +87,7 @@ interface StreamActions {
     fun leave()
     fun endDesktop()
     fun retry()
+    fun confirm(mine: Boolean)
     fun toggleKeyboard()
     fun showKeys(on: Boolean)
     fun choose(screen: Screen)
@@ -122,6 +123,17 @@ fun StreamOverlay(state: StreamState, modifiers: Modifiers, actions: StreamActio
                 TextButton(actions::leave) { Text("Cancel") }
             }
         }
+        is Phase.Unconfirmed -> Waiting(state) {
+            Notice(
+                if (phase.code != null) "Did your PC show ${phase.code}?" else "${state.pc.name} did not ask you",
+                if (phase.code != null) "If it did not ask you, another device is pretending to be ${state.pc.name}. Nothing has been sent to it yet."
+                else "That is fine if you have used it with this device before. If not, another device is pretending to be " +
+                    "${state.pc.name}. Nothing has been sent to it yet.",
+            ) {
+                TextButton({ actions.confirm(false) }) { Text(if (phase.code != null) "No, remove it" else "Remove it") }
+                Button({ actions.confirm(true) }) { Text(if (phase.code != null) "Yes, connect" else "Connect") }
+            }
+        }
         is Phase.Ended -> Waiting(state) {
             val (title, text) = explain(phase, state.pc.name)
             Notice(title, text) {
@@ -135,7 +147,7 @@ fun StreamOverlay(state: StreamState, modifiers: Modifiers, actions: StreamActio
 private fun explain(end: Phase.Ended, name: String): Pair<String, String> = when (end.reason) {
     1 -> "$name does not answer" to "Check that it is on and awake. Away from home, also check that Tailscale is connected on this device and on the PC."
     2 -> "This is not $name" to "Something answered at its address with a different key, so nothing was sent to it. If you reinstalled Pane on the PC, add it again."
-    3 -> "$name did not let this device in" to "Choose Allow on the PC when it asks, or add the PC again with a new code."
+    3 -> "$name did not let this device in" to (end.message + " ").trimStart() + "Choose Allow on the PC when it asks, or add the PC again with a new code."
     4 -> "Versions do not match" to "Install the same version of Pane on the PC and on this device."
     5 -> "In use on another device" to "$name shows its desktop on one device at a time."
     else -> "The PC stopped the picture" to end.message.ifBlank { "It gave no reason." }

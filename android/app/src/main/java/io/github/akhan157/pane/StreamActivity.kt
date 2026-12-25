@@ -50,6 +50,8 @@ sealed interface Phase {
     data class Approval(val code: String) : Phase
     data object Live : Phase
     data object Reconnecting : Phase
+    /** The PC lets this device in, but is it the user's? [code] is what was shown, if it asked. */
+    data class Unconfirmed(val code: String?) : Phase
     data class Ended(val reason: Int, val message: String) : Phase
 }
 
@@ -84,12 +86,18 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
     private val main = Handler(Looper.getMainLooper())
     private var session = 0
     private var running = false
+    private var confirmed = false
+    private var code: String? = null
+    /** Where PCs said to be when this was opened. */
+    private var announced = emptyList<Offer>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = PcStore(this)
         settingsStore = SettingsStore(this)
         pc = intent.getStringExtra(EXTRA_PC)?.let(store::find) ?: return finish()
+        confirmed = pc.confirmed
+        announced = announced(intent, pc)
         state = StreamState(pc, settingsStore.load())
         state.stats = state.settings.showStats
         loadBackdrop()
@@ -141,12 +149,13 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         if (running || width == 0 || !::state.isInitialized) return
         running = true
         state.phase = Phase.Connecting
+        code = null
         view.forgetCursors()
         session = Native.begin(this)
         val s = state.settings
         val error = Native.connect(
-            session, File(filesDir, "identity.der").path, phoneName(this), pc.addresses.toTypedArray(),
-            pc.port, pc.fingerprint, pc.token, state.mode, width, height, refreshMhz(), s.desktopScale,
+            session, File(filesDir, "identity.der").path, phoneName(this),
+            PcList.candidates(pc, announced).toTypedArray(), pc.port, pc.fingerprint, pc.token, confirmed, state.mode, width, height, refreshMhz(), s.desktopScale,
             state.screen, Decoder.numbers(s.preferH264), s.sound,
         )
         if (error != null) ended(6, error)
@@ -168,6 +177,7 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         view.cursorShape(shape, width, height, hotX, hotY, rgba)
 
     override fun awaitingApproval(code: String) {
+        this.code = code
         state.phase = Phase.Approval(code)
         keepScreenOn()
     }
@@ -179,7 +189,11 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         view.setPicture(width, height, state.mode == Native.MODE_MIRROR, state.settings.desktopScale / 100f)
         if (first) {
             keepScreenOn()
-            store.update(pc.fingerprint) { it.copy(token = null, lastUsed = System.currentTimeMillis()).offering(modes) }
+            val remote = Native.remote()
+            store.update(pc.fingerprint) {
+                val used = it.copy(token = null, lastUsed = System.currentTimeMillis()).offering(modes)
+                if (remote == null) used else PcList.learn(used, remote, announced)
+            }
             pc = pc.copy(token = null)
             shareClipboard()
         }
@@ -197,7 +211,11 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         Native.forget(session)
         view.hideKeyboard()
         state.menu = false
-        if (reason == 0) finish() else state.phase = Phase.Ended(reason, message)
+        when (reason) {
+            0 -> finish()
+            7 -> state.phase = Phase.Unconfirmed(code)
+            else -> state.phase = Phase.Ended(reason, message)
+        }
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -341,15 +359,17 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
     override fun clipboardImage(id: Int, mime: String) {
         if (!state.settings.shareClipboard || mime !in PC_IMAGES) return
         lastShared = null
-        clipboard.setPrimaryClip(PcImage.offer(this, id, mime, CLIP_LABEL))
+        runCatching { clipboard.setPrimaryClip(PcImage.offer(this, id, mime, CLIP_LABEL)) }.onFailure { return }
         clipTime = clipboard.primaryClipDescription?.timestamp ?: 0
         if (!started) PcImage.latest?.fetchSoon()
     }
 
     override fun clipboard(text: String) {
         if (!state.settings.shareClipboard || text == lastShared) return
+        // Android refuses more, and ends the app that tries.
+        val done = text.length <= MAX_CLIP && runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text)) }.isSuccess
+        if (!done) return Toast.makeText(this, "The text copied on the PC is too long for this device", Toast.LENGTH_LONG).show()
         lastShared = text
-        clipboard.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text))
         clipTime = clipboard.primaryClipDescription?.timestamp ?: 0
     }
 
@@ -421,7 +441,7 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         runCatching { wifi?.acquire() }
         when {
             running -> Native.setPaused(false)
-            state.phase !is Phase.Ended -> {
+            state.phase !is Phase.Ended && state.phase !is Phase.Unconfirmed -> {
                 state.phase = Phase.Connecting
                 connect()
             }
@@ -530,6 +550,16 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         connect()
     }
 
+    override fun confirm(mine: Boolean) {
+        if (mine) {
+            confirmed = true
+            retry()
+        } else {
+            store.remove(pc.fingerprint)
+            finish()
+        }
+    }
+
     override fun toggleKeyboard() {
         if (state.keyboard) view.hideKeyboard() else view.showKeyboard()
     }
@@ -585,10 +615,23 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         const val KEY_ROW_DP = 52
         private const val EXTRA_PC = "pc"
         private const val CLIP_LABEL = "Pane"
-        private const val MAX_CLIP = 500_000
+        private const val EXTRA_ANNOUNCED = "announced"
+        /** Two bytes each. Android has 1 MB for everything that is on its way between apps. */
+        private const val MAX_CLIP = 250_000
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 
-        fun intent(context: Context, pc: Pc): Intent =
-            Intent(context, StreamActivity::class.java).putExtra(EXTRA_PC, pc.fingerprint)
+        fun intent(context: Context, pc: Pc, nearby: List<Offer>): Intent {
+            // PcList.candidates picks from these. The limit is for what fits into an intent.
+            val same = nearby.filter { it.fingerprint == pc.fingerprint }.sortedBy { o -> o.endpoints.none { it in pc.learned } }.take(50)
+            // Each as `port address address`.
+            val lines = same.map { "${it.port} ${it.addresses.joinToString(" ")}" }
+            return Intent(context, StreamActivity::class.java).putExtra(EXTRA_PC, pc.fingerprint)
+                .putExtra(EXTRA_ANNOUNCED, lines.toTypedArray())
+        }
+
+        private fun announced(intent: Intent, pc: Pc) = intent.getStringArrayExtra(EXTRA_ANNOUNCED).orEmpty().map {
+            val words = it.split(' ')
+            Offer(pc.name, words.drop(1), words[0].toInt(), pc.fingerprint, null)
+        }
     }
 }

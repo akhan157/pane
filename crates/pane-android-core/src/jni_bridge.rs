@@ -281,6 +281,7 @@ impl Events for JavaEvents {
                     EndReason::VersionMismatch => 4,
                     EndReason::Replaced => 5,
                     EndReason::HostError => 6,
+                    EndReason::Unconfirmed => 7,
                 };
                 self.call("onEnded", "(IILjava/lang/String;)V", |env| {
                     Ok(vec![Int(reason), JArg::string(env, &message)?])
@@ -409,6 +410,7 @@ pub extern "system" fn Java_io_github_akhan157_pane_Native_connect(
     port: jint,
     fingerprint: JString<'_>,
     token: JString<'_>,
+    known: jboolean,
     mode: jint,
     width: jint,
     height: jint,
@@ -452,6 +454,7 @@ pub extern "system" fn Java_io_github_akhan157_pane_Native_connect(
             display: display(mode, width, height, refresh_mhz, scale),
             mirror_output: optional(&mut env, &output)?,
             pair_token: optional(&mut env, &token)?,
+            known: known != 0,
             audio: Some(Arc::new(b.speaker.clone())),
             audio_on: sound != 0,
         };
@@ -720,6 +723,19 @@ pub extern "system" fn Java_io_github_akhan157_pane_Native_fetchImage(
         }
         Err(_) => 0,
     }
+}
+
+/// `address:port` where the PC was reached, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akhan157_pane_Native_remote(
+    env: JNIEnv<'_>,
+    _: JClass<'_>,
+) -> jni::sys::jstring {
+    let mut remote = None;
+    with_client(|c| remote = c.remote());
+    remote
+        .and_then(|r| env.new_string(r.to_string()).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
 /// `[round trip µs, fps * 10, kbit/s, encode µs, decode µs, total latency µs]`

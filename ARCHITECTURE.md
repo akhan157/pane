@@ -76,8 +76,15 @@ to both. A pairing link carries the PC's key and a secret that works once: this 
 that found the PC on the network has to be allowed there, and both screens show six digits. Each side works
 them out from both keys and two random numbers, and the PC commits to its own before it learns the other.
 Someone in between, who needs keys of their own, therefore has one chance in a million per attempt, and
-attempts are at least three seconds apart. What this cannot do: if nothing appears on the PC, the phone
-may be talking to an impostor of the same name, so an unexpected missing question is a reason to stop.
+attempts are at least three seconds apart. If nothing appears on the PC, the phone may be talking to an
+impostor of the same name, which can also pretend to have asked. So the phone wants to know from its user
+whether the PC asked, and exchanges nothing before. An address that is refused several times has to wait
+up to ten minutes before the PC asks about it again.
+
+PCs announce their address and key on the local network, and anyone there can announce the same. The phone
+therefore only tries such an address in addition to those it knows, and remembers it once the PC has proven
+its key there.
+
 A device that was allowed has full control, like someone sitting at the PC, until it is removed.
 
 ## Code

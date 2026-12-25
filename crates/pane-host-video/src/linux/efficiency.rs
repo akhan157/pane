@@ -38,11 +38,12 @@ impl Default for EfficiencyConfig {
 /// Default runtime snapshot path (`$XDG_RUNTIME_DIR/pane-efficiency-snapshot.txt`, mode `0600`)
 /// used to recover original KDE/KWin settings out-of-process after a crash or `SIGKILL`.
 pub fn default_snapshot_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("pane-efficiency-snapshot.txt");
-    }
-    let uid = unsafe { libc::geteuid() };
-    std::env::temp_dir().join(format!("pane-efficiency-snapshot-{uid}.txt"))
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        // Not a directory others can write to: what is read back goes into the user's settings.
+        None => PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() })),
+    };
+    dir.join("pane-efficiency-snapshot.txt")
 }
 
 fn encode_opt(val: &Option<String>) -> String {
@@ -228,7 +229,7 @@ impl KdeConfigBackend for SystemKdeBackend {
     fn write_key(&self, file: &str, group: &str, key: &str, value: &str) -> Result<()> {
         let _ = Self::run_cmd(
             "kwriteconfig6",
-            &["--file", file, "--group", group, "--key", key, value],
+            &["--file", file, "--group", group, "--key", key, "--", value],
         )?;
         Ok(())
     }

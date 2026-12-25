@@ -57,10 +57,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         settingsStore = SettingsStore(this)
         settings = settingsStore.load()
         updates = Updates(this)
-        search = Nearby(this) { offers ->
-            nearby = offers
-            learnAddresses(offers)
-        }
+        search = Nearby(this) { nearby = it }
         inSettings = savedInstanceState?.getBoolean("settings") ?: false
         scanning = savedInstanceState?.getBoolean("scanning") ?: false
         inLicenses = savedInstanceState?.getBoolean("licenses") ?: false
@@ -154,18 +151,6 @@ class MainActivity : ComponentActivity(), HomeActions {
         if (offer == null) say("That is not a Pane link. Open “Pair a phone” on the PC to get one.") else offered = offer
     }
 
-    /** The router may have given a PC a new address since last time. */
-    private fun learnAddresses(offers: List<Offer>) {
-        val updated = pcs.map { pc ->
-            val offer = offers.find { it.fingerprint == pc.fingerprint } ?: return@map pc
-            pc.copy(addresses = (offer.addresses + pc.addresses).distinct().take(6), port = offer.port)
-        }
-        if (updated != pcs) {
-            store.save(updated)
-            pcs = updated
-        }
-    }
-
     private fun change(new: Settings) {
         if (settings.keepPictures && !new.keepPictures) store.deletePictures()
         settings = new
@@ -180,7 +165,7 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
-    override fun open(pc: Pc) = startActivity(StreamActivity.intent(this, pc))
+    override fun open(pc: Pc) = startActivity(StreamActivity.intent(this, pc, nearby))
 
     override fun setMode(pc: Pc, mode: Int) {
         store.update(pc.fingerprint) { it.copy(mode = mode) }
