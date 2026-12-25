@@ -22,7 +22,7 @@ the same account on both. Pane finds the way by itself, also when you leave the 
 
 - **PC's screen** shows what is on the PC's monitor.
 - **Extra screen** adds the phone to the PC as another monitor, in the phone's shape.
-- **Separate desktop** opens a desktop nobody sees on the monitor. It stays open for 30 minutes after you
+- **Separate desktop** (Linux only) opens a desktop nobody sees on the monitor. It stays open for 30 minutes after you
   leave, with everything in it.
 
 ## Point and type
@@ -50,8 +50,14 @@ The dots at the edge open the menu: trackpad or touch, sound, connection numbers
 Copy text or an image on one side and paste it on the other. What a password manager marks as a password
 is never sent.
 
-Files use Tailscale's Taildrop. To send one to the phone, right-click it in Dolphin or choose "Send files" in
+Files use Tailscale's Taildrop. To send one to the phone, right-click it in Dolphin (Linux) or choose "Send files" in
 Pane. To send one to the PC, share it to Tailscale on the phone; it lands in the PC's Downloads folder.
+
+## The lock screen on Windows
+
+When the PC is locked, your phone shows the lock screen: press a key or tap, type your password, press Enter.
+Administrator prompts can only be answered on the PC itself, unless you ticked "Administrator prompts" when
+installing. To change that, run the installer again.
 
 ## When something is wrong
 
@@ -65,5 +71,7 @@ Pane. To send one to the PC, share it to Tailscale on the phone; it lands in the
   tried to send meanwhile arrives by itself.
 - **Versions do not match.** Update Pane on both sides.
 - **The picture is broken or black.** Settings in the app has a switch for an older kind of video.
-- **Anything else.** `journalctl --user -u pane` on the PC says what happened. It can contain names and addresses of
+- **Windows blocks the installer.** See [why, and what you can do](../README.md#windows).
+- **Anything else.** On Linux, `journalctl --user -u pane` says what happened. On Windows, look in the folder
+  `%LOCALAPPDATA%\pane`. The log can contain names and addresses of
   your devices, so look through it before you share it.

@@ -1,0 +1,42 @@
+name: How it went on my hardware
+description: Tell us how Pane runs on your PC and phone, also if all is well
+title: "Hardware: "
+labels: [hardware report]
+body:
+  - type: input
+    id: version
+    attributes: { label: Version of Pane, placeholder: "0.4.0" }
+    validations: { required: true }
+  - type: input
+    id: pc
+    attributes: { label: PC, description: "System, processor and graphics card", placeholder: "Windows 11, Ryzen 5 5600, GeForce RTX 3060" }
+    validations: { required: true }
+  - type: input
+    id: phone
+    attributes: { label: Phone or tablet, description: Model and Android version }
+    validations: { required: true }
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works?
+      description: Leave empty what you did not try, and say below what failed.
+      options:
+        - label: Installing and pairing
+        - label: The PC's screen
+        - label: Extra screen
+        - label: Typing and pointing
+        - label: Sound
+        - label: Copying text and images
+        - label: Sending files
+        - label: Lock screen (Windows)
+  - type: textarea
+    id: notes
+    attributes:
+      label: What was off?
+      description: Delay, blurry text, load on the processor, warnings when installing, anything else.
+  - type: textarea
+    id: probe
+    attributes:
+      label: Output of `paned probe`
+      description: "On Windows: `& \"C:\\Program Files\\Pane\\paned.exe\" probe` in PowerShell. Remove names you do not want to share."
+      render: text

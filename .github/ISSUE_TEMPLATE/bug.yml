@@ -1,0 +1,29 @@
+name: Something does not work
+description: A bug in Pane on the PC or the phone
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: If you can, say how to make it happen again.
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version of Pane, placeholder: "0.4.0" }
+    validations: { required: true }
+  - type: input
+    id: pc
+    attributes: { label: PC, description: System and graphics card, placeholder: "Windows 11, Radeon RX 6600 XT" }
+    validations: { required: true }
+  - type: input
+    id: phone
+    attributes: { label: Phone or tablet, description: Model and Android version, placeholder: "Pixel 9, Android 16" }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        Linux: `journalctl --user -u pane`. Windows: the files in `%LOCALAPPDATA%\pane` that end in `.log`.
+        It can contain names and addresses of your devices, so look through it first.
+      render: text

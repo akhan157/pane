@@ -2,6 +2,20 @@
 
 The PC and the app have to be of the same version, unless it says otherwise here.
 
+## 0.4.0 (25 December 2026)
+
+First beta for Windows 11. Linux and Android get fixes. Update the PC and the phone together.
+
+- Windows 11: the PC's screen, an extra screen in the shape of the phone, mouse, keyboard, sound, text and
+  images in the clipboard, files. The installer is not signed, so Windows warns about it. Tested in a virtual
+  machine only, and the processor makes the picture, not the graphics card.
+- Windows: the phone shows the lock screen. It can answer administrator prompts if you choose that when installing.
+- The picture keeps running when you return to the app while it connects.
+- The right pointer is shown after returning to the app, and no picture is lost when the pointer moves right after it.
+- A turned monitor is mirrored in its real shape.
+- Phones and tablets whose name is not plain ASCII can be paired.
+- Less work for the phone's battery and the PC's processor.
+
 ## 0.3.0 (24 December 2026)
 
 First public beta, for Linux and Android.
