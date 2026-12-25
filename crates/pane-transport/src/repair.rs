@@ -64,11 +64,8 @@ impl FrameSender {
         if lost != std::mem::replace(&mut self.lost, lost) {
             self.lossy_until = Some(now + LOSSY_FOR);
         }
-        let head = encode_framed(header, MAX_CONTROL_MSG_BYTES)?;
-        let mut whole = BytesMut::with_capacity(head.len() + bitstream.len());
-        whole.extend_from_slice(&head);
-        whole.extend_from_slice(&bitstream);
-        let whole = whole.freeze();
+        let head = Bytes::from(encode_framed(header, MAX_CONTROL_MSG_BYTES)?);
+        let total_len = head.len() + bitstream.len();
 
         let mut stream = self.conn.open_uni().await?;
         // Older frames first: later ones cannot be decoded without them. Input and other control
@@ -76,25 +73,37 @@ impl FrameSender {
         let _ = stream.set_priority(-1 - (header.frame_id.min(i32::MAX as u64 - 1) as i32));
         let id = stream.id().index();
         let mut sent = SentFrame {
-            bytes: whole.len(),
+            bytes: total_len,
             repair_packets: 0,
         };
         if may_repair && let Some(max) = self.conn.max_datagram_size() {
             let lossy = self.lossy_until.is_some_and(|until| now < until);
-            for datagram in repair_packets(id, &whole, max, lossy) {
+            for datagram in repair_packets_split(id, &head, &bitstream, max, lossy) {
                 let datagram = datagram.encode();
                 sent.bytes += datagram.len();
                 sent.repair_packets += 1;
                 self.conn.send_datagram(datagram)?;
             }
         }
-        stream.write_chunk(whole).await?;
+        let mut chunks = [head, bitstream];
+        stream.write_chunks(&mut chunks).await?;
         stream.finish()?;
         Ok(sent)
     }
 }
 
+#[cfg(test)]
 fn repair_packets(stream: u64, whole: &Bytes, max_datagram: usize, lossy: bool) -> Vec<Datagram> {
+    repair_packets_split(stream, whole, &[], max_datagram, lossy)
+}
+
+fn repair_packets_split(
+    stream: u64,
+    head: &[u8],
+    body: &[u8],
+    max_datagram: usize,
+    lossy: bool,
+) -> Vec<Datagram> {
     // Pieces must have an even size.
     let symbol = max_datagram
         .saturating_sub(REPAIR_OVERHEAD)
@@ -103,14 +112,15 @@ fn repair_packets(stream: u64, whole: &Bytes, max_datagram: usize, lossy: bool) 
     if symbol < 64 {
         return Vec::new();
     }
-    let pieces = whole.len().div_ceil(symbol);
+    let total_len = head.len() + body.len();
+    let pieces = total_len.div_ceil(symbol);
     let repairs = match pieces {
         ..=SMALL_FRAME_PIECES => pieces,
         // One lost packet touches two pieces, as packets and pieces do not line up.
         ..=MAX_PIECES if lossy => 2 + pieces.div_ceil(12),
         _ => return Vec::new(),
     };
-    let Ok(parity) = encode_parity(whole, symbol, pieces, repairs) else {
+    let Ok(parity) = encode_parity(head, body, symbol, pieces, repairs) else {
         return Vec::new();
     };
     parity
@@ -118,7 +128,7 @@ fn repair_packets(stream: u64, whole: &Bytes, max_datagram: usize, lossy: bool) 
         .enumerate()
         .map(|(i, payload)| Datagram::Repair {
             stream,
-            len: whole.len() as u32,
+            len: total_len as u32,
             index: i as u8,
             count: repairs as u8,
             payload: payload.into(),
@@ -127,7 +137,8 @@ fn repair_packets(stream: u64, whole: &Bytes, max_datagram: usize, lossy: bool) 
 }
 
 fn encode_parity(
-    whole: &Bytes,
+    head: &[u8],
+    body: &[u8],
     symbol: usize,
     pieces: usize,
     repairs: usize,
@@ -135,14 +146,28 @@ fn encode_parity(
     reed_solomon_simd::encode(
         pieces,
         repairs,
-        (0..pieces).map(|i| padded_piece(whole, symbol, i)),
+        (0..pieces).map(|i| padded_piece(head, body, symbol, i)),
     )
 }
 
-fn padded_piece(whole: &[u8], symbol: usize, index: usize) -> Vec<u8> {
+fn padded_piece(head: &[u8], body: &[u8], symbol: usize, index: usize) -> Vec<u8> {
+    let mut piece = vec![0u8; symbol];
     let start = index * symbol;
-    let mut piece = whole[start..(start + symbol).min(whole.len())].to_vec();
-    piece.resize(symbol, 0);
+    let total = head.len() + body.len();
+    let end = (start + symbol).min(total);
+    let mut pos = start;
+    let mut out = 0;
+    if pos < head.len() {
+        let take = end.min(head.len()) - pos;
+        piece[..take].copy_from_slice(&head[pos..pos + take]);
+        pos += take;
+        out += take;
+    }
+    if pos < end {
+        let body_start = pos - head.len();
+        let take = end - pos;
+        piece[out..out + take].copy_from_slice(&body[body_start..body_start + take]);
+    }
     piece
 }
 
@@ -231,8 +256,13 @@ impl FrameAssembler {
         if partial.delivered {
             return None;
         }
+        if partial.chunks.len() == 1 && partial.chunks[0].0 == 0 {
+            let (_, only) = partial.chunks.pop().unwrap();
+            return partial.finish(only);
+        }
         partial.chunks.sort_by_key(|(offset, _)| *offset);
-        let mut whole = BytesMut::new();
+        let total: usize = partial.chunks.iter().map(|(_, d)| d.len()).sum();
+        let mut whole = BytesMut::with_capacity(total);
         for (offset, data) in &partial.chunks {
             if *offset != whole.len() as u64 {
                 return None;
@@ -297,13 +327,11 @@ impl Partial {
             return None;
         }
         self.chunks.sort_by_key(|(offset, _)| *offset);
-        let mut whole = vec![0u8; pieces * symbol];
-        // Contiguous byte ranges received so far.
+        // Contiguous byte ranges received so far; check recoverability before allocating.
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for (offset, data) in &self.chunks {
             let start = *offset as usize;
             let end = start.checked_add(data.len()).filter(|end| *end <= len)?;
-            whole[start..end].copy_from_slice(data);
             match ranges.last_mut() {
                 Some((_, last)) if *last >= start => *last = end.max(*last),
                 _ => ranges.push((start, end)),
@@ -316,6 +344,11 @@ impl Partial {
         let missing: Vec<usize> = (0..pieces).filter(|i| !complete(*i)).collect();
         if missing.len() > self.repairs.len() {
             return None;
+        }
+        let mut whole = vec![0u8; pieces * symbol];
+        for (offset, data) in &self.chunks {
+            let start = *offset as usize;
+            whole[start..start + data.len()].copy_from_slice(data);
         }
         if !missing.is_empty() {
             let present = (0..pieces)
