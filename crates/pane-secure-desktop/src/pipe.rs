@@ -1,5 +1,7 @@
 //! A named pipe that never keeps anyone waiting for longer than they agreed to.
 
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -37,13 +39,20 @@ pub struct Pipe {
     done: Handle,
     /// Ends every wait once it is set.
     pub stop: Option<Arc<AtomicBool>>,
+    /// All waits share one event, so only one thread may use it at a time.
+    _one_thread: PhantomData<Cell<()>>,
 }
 
 impl Pipe {
     pub fn new(handle: Handle, stop: Option<Arc<AtomicBool>>) -> Result<Self> {
         // SAFETY: a plain call.
         let done = Handle(unsafe { CreateEventW(None, true, false, None)? });
-        Ok(Self { handle, done, stop })
+        Ok(Self {
+            handle,
+            done,
+            stop,
+            _one_thread: PhantomData,
+        })
     }
 
     /// Runs `begin` and waits until that is done, at most for `limit`. Returns how many bytes it was.
@@ -102,15 +111,19 @@ impl Pipe {
     pub fn accept(&self) -> Result<()> {
         // SAFETY: `wait` keeps the state until it is done.
         let waited = self.wait(None, |state| unsafe {
-            match ConnectNamedPipe(self.handle.0, Some(state)) {
-                // They were faster. No event tells of that.
-                Err(err) if err.code() == ERROR_PIPE_CONNECTED.to_hresult() => {
-                    windows::Win32::System::Threading::SetEvent(self.done.0)
-                }
-                other => other,
-            }
+            ConnectNamedPipe(self.handle.0, Some(state))
         });
-        waited.map(|_| ())
+        match waited {
+            // They were faster, so there was nothing to wait for.
+            Err(err)
+                if err
+                    .downcast_ref::<windows::core::Error>()
+                    .is_some_and(|err| err.code() == ERROR_PIPE_CONNECTED.to_hresult()) =>
+            {
+                Ok(())
+            }
+            other => other.map(|_| ()),
+        }
     }
 
     /// Sends whoever is connected away. The next one can come.

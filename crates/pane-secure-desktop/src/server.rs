@@ -18,6 +18,9 @@ use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Services::*;
@@ -172,8 +175,18 @@ fn accept() -> Result<std::convert::Infallible> {
         let asked = pipe.accept().is_ok()
             // SAFETY: the pipe is open.
             && unsafe { GetNamedPipeClientSessionId(pipe.handle.0, &mut session) }.is_ok();
+        if !asked {
+            pipe.disconnect();
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let Some(place) = Place::take(session) else {
+            // At once, as others cannot connect meanwhile.
+            pipe.disconnect();
+            continue;
+        };
         // There is always one, so that nobody else can take the name.
-        let (true, Some(place), Ok(next)) = (asked, Place::take(session), self::pipe(false)) else {
+        let Ok(next) = self::pipe(false) else {
             pipe.disconnect();
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -252,6 +265,8 @@ fn attend(pipe: &Pipe, session: u32) -> Result<()> {
             WaitForSingleObject(helper.0, 1000);
         }
         let _ = TerminateProcess(helper.0, 1);
+        // Its place is only free once it is really gone.
+        WaitForSingleObject(helper.0, 5000);
     }
     Ok(())
 }
@@ -464,6 +479,8 @@ fn start_helper(
 
 /// Runs the service. Only Windows can start it.
 pub fn serve() -> Result<()> {
+    // SAFETY: only changes where this process looks for code.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: PWSTR(SERVICE.0.cast_mut()),

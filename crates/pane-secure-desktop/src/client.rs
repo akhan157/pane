@@ -59,7 +59,7 @@ pub fn is_apart() -> bool {
         // That of a screen saver can be opened, but is another one all the same.
         let name = name(desktop);
         let _ = CloseDesktop(desktop);
-        name.is_ok_and(|name| !name.eq_ignore_ascii_case(USERS))
+        !name.is_ok_and(|name| name.eq_ignore_ascii_case(USERS))
     }
 }
 
@@ -424,6 +424,8 @@ fn carry(batches: &Receiver<Batch>, ended: &Arc<AtomicBool>) {
             return;
         }
         if at.elapsed() > STALE {
+            // It may have been the end of a key press. The helper lets go of everything when it ends.
+            helper = None;
             continue;
         }
         if helper.is_none() && failed.is_none_or(|at| at.elapsed() > PAUSE) {
@@ -440,6 +442,7 @@ fn carry(batches: &Receiver<Batch>, ended: &Arc<AtomicBool>) {
         }
         let left = STALE.saturating_sub(at.elapsed());
         if left.is_zero() {
+            helper = None;
             continue;
         }
         if let Some(pipe) = &helper
