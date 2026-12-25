@@ -397,14 +397,12 @@ async fn survives_moving_to_another_network() {
 }
 
 #[tokio::test]
-async fn impostor_and_silence_are_told_apart() {
+async fn impostor_is_rejected() {
     let pc = Pc::new();
-    let mut other = Pc::new();
     // Same address, different certificate.
-    other.identity = Identity::generate("x").unwrap();
     let impostor = Pc {
         endpoint: pc.endpoint.clone(),
-        identity: other.identity,
+        identity: Identity::generate("x").unwrap(),
     };
     let (_client, mut events) = impostor.client(Arc::default());
     let accept = tokio::spawn(async move { pc.endpoint.accept().await.unwrap().await });

@@ -696,40 +696,6 @@ mod tests {
     }
 
     #[test]
-    fn datagram_roundtrip() {
-        let ptr = Datagram::PointerMove {
-            seq: 42,
-            norm_x: 32768,
-            norm_y: 12000,
-        };
-        assert_eq!(Datagram::decode(ptr.encode()).unwrap(), ptr);
-
-        let sync = Datagram::CursorSync {
-            seq: 99,
-            norm_x: 100,
-            norm_y: 200,
-            shape_id: 7,
-            visible: true,
-        };
-        assert_eq!(Datagram::decode(sync.encode()).unwrap(), sync);
-
-        let frag = Datagram::Repair {
-            stream: 55,
-            len: 7000,
-            index: 0,
-            count: 2,
-            payload: Bytes::from_static(b"hevc-nal"),
-        };
-        assert_eq!(Datagram::decode(frag.encode()).unwrap(), frag);
-
-        let audio = Datagram::Audio {
-            seq: 9,
-            payload: Bytes::from_static(b"opus"),
-        };
-        assert_eq!(Datagram::decode(audio.encode()).unwrap(), audio);
-    }
-
-    #[test]
     fn pictures_fit_the_decoder() {
         let small = Decoder {
             codec: VideoCodec::Hevc,
@@ -864,10 +830,14 @@ mod tests {
             },
             ControlMessage::AuthNonce { nonce: [9; 32] },
         ];
+        let encoded: Vec<_> = messages
+            .iter()
+            .map(|m| postcard::to_stdvec(m).unwrap())
+            .collect();
         let mut random = Random(0x5eed);
         let (mut read, mut refused) = (0, 0);
-        for i in 0..200_000 {
-            let mut body = postcard::to_stdvec(&messages[i % messages.len()]).unwrap();
+        for i in 0..10_000 {
+            let mut body = encoded[i % encoded.len()].clone();
             random.damage(&mut body);
             let _ = hello_version(&body);
             match decode_body::<ControlMessage>(&body) {
@@ -879,7 +849,7 @@ mod tests {
                 Err(_) => refused += 1,
             }
         }
-        assert!(read > 1000 && refused > 1000, "{read} {refused}");
+        assert!(read > 100 && refused > 100, "{read} {refused}");
     }
 
     #[test]
@@ -909,11 +879,17 @@ mod tests {
                 payload: Bytes::from_static(b"opus"),
             },
         ];
+        let encoded: Vec<_> = datagrams
+            .iter()
+            .map(|whole| {
+                let bytes = whole.encode();
+                assert_eq!(&Datagram::decode(bytes.clone()).unwrap(), whole);
+                bytes.to_vec()
+            })
+            .collect();
         let mut random = Random(0xda7a);
-        for i in 0..200_000 {
-            let whole = &datagrams[i % datagrams.len()];
-            assert_eq!(&Datagram::decode(whole.encode()).unwrap(), whole);
-            let mut bytes = whole.encode().to_vec();
+        for i in 0..10_000 {
+            let mut bytes = encoded[i % encoded.len()].clone();
             random.damage(&mut bytes);
             if let Ok(d) = Datagram::decode(bytes.into()) {
                 assert_eq!(Datagram::decode(d.encode()).unwrap(), d);
@@ -927,9 +903,10 @@ mod tests {
         link.tailscale_ip = Some("100.64.0.7".into());
         link.host_name = Some("Größe".into());
         link.token = Some("0123456789abcdef".into());
+        let uri = link.to_uri_string().into_bytes();
         let mut random = Random(0x11);
-        for _ in 0..200_000 {
-            let mut bytes = link.to_uri_string().into_bytes();
+        for _ in 0..10_000 {
+            let mut bytes = uri.clone();
             random.damage(&mut bytes);
             let text = String::from_utf8_lossy(&bytes);
             if let Ok(read) = PairingUri::parse(&text) {

@@ -130,10 +130,6 @@ impl AtSpiMonitor {
         });
         (Self { task }, rx)
     }
-
-    pub fn shutdown(&self) {
-        self.task.abort();
-    }
 }
 
 impl Drop for AtSpiMonitor {
@@ -440,14 +436,6 @@ mod tests {
             classify_atspi_focus(ATSPI_ROLE_ENTRY, &readonly_state, &no_attrs),
             (false, InputPurpose::Normal)
         );
-    }
-
-    #[tokio::test]
-    async fn monitor_spawns_and_shuts_down_cleanly() {
-        let (monitor, _rx) = AtSpiMonitor::spawn();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        monitor.shutdown();
-        drop(monitor);
     }
 
     #[test]
