@@ -15,19 +15,31 @@ browsing: sharp text, little delay, and next to no data while nothing moves.
 
 ## Install
 
-`packaging/build.sh` makes a package for the system it runs on: Arch, Fedora 43, Debian 13 and Ubuntu
-26.04. On Fedora, AMD and Intel cards also need `ffmpeg-libs` and `mesa-va-drivers-freeworld` (AMD) or
+This is a beta. Download the package for your PC and the app for your phone from
+[Releases](https://github.com/akhan157/pane/releases/latest), both of the same version.
+
+| System | Install the downloaded file |
+|---|---|
+| Arch, CachyOS | `sudo pacman -U ./pane-*-x86_64.pkg.tar.zst` |
+| Fedora 43 | `sudo dnf install ./pane-*.fc43.x86_64.rpm` |
+| Debian 13 | `sudo apt install ./pane_*debian13_amd64.deb` |
+| Ubuntu 26.04 | `sudo apt install ./pane_*ubuntu26.04_amd64.deb` |
+| Android 11 or later | Open `Pane-*.apk` on the phone and allow the installation |
+
+Then open "Pane" on the PC, choose "Pair a phone" and scan the code with the app. The [guide](docs/GUIDE.md) shows the rest.
+
+On Fedora, AMD and Intel cards also need `ffmpeg-libs` and `mesa-va-drivers-freeworld` (AMD) or
 `intel-media-driver` (Intel) from RPM Fusion, because Fedora's own packages cannot encode this kind of video.
 If a firewall is active, let Pane through: `sudo ufw allow Pane`, or
 `sudo firewall-cmd --permanent --add-service=pane && sudo firewall-cmd --reload`.
 
-Or from source, for the current user only:
+### From source
+
+`packaging/build.sh` makes the package for the system it runs on. Or, for the current user only:
 
     scripts/install-host.sh                 # PC: builds, installs and starts the service
     scripts/build-android-ndk.sh            # phone: native library, then the app
     (cd android && ./gradlew assembleRelease)
-
-Then open "Pane" on the PC, choose "Pair a phone" and scan the code with the app. The [guide](docs/GUIDE.md) shows the rest.
 
 ## More
 

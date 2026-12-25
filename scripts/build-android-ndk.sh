@@ -9,6 +9,9 @@ NDK=${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}
 # Lets the build script of libopus find the toolchain.
 export ANDROID_NDK_HOME=$NDK ANDROID_PLATFORM=android-$API ANDROID_STL=none
 BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+# Messages about errors contain paths of source files. They need not say who built it.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
 
 for abi in "${@:-arm64-v8a}"; do
     case $abi in

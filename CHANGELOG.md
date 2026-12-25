@@ -2,9 +2,9 @@
 
 The PC and the app have to be of the same version, unless it says otherwise here.
 
-## 0.3.0 (not released yet)
+## 0.3.0 (24 December 2026)
 
-First version for others than its author.
+First public beta, for Linux and Android.
 
 The app has a new ID, so Android sees it as a different app: remove the old one and pair again.
 

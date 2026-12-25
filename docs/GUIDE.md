@@ -58,6 +58,8 @@ Pane. To send one to the PC, share it to Tailscale on the phone; it lands in the
 - **The PC does not answer.** Is it on and awake? Is "Let phones connect" on in Pane on the PC? If a firewall is
   active, [let Pane through](../README.md#install). Away from home, Tailscale has to be connected on both.
 - **The PC is not in the list.** Some networks keep devices apart, guest Wi-Fi for example. Use the code.
+- **A file does not reach the phone.** Tailscale on the phone needs a folder for it: in its settings, under
+  "Permissions", look for "Taildrop directory access".
 - **Versions do not match.** Update Pane on both sides.
 - **The picture is broken or black.** Settings in the app has a switch for an older kind of video.
 - **Anything else.** `journalctl --user -u pane` on the PC says what happened. It can contain names and addresses of

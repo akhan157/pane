@@ -26,8 +26,8 @@ android {
         applicationId = "io.github.akhan157.pane"
         minSdk = 30
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.2.2"
+        versionCode = 8
+        versionName = "0.3.0"
     }
 
     signingConfigs {
