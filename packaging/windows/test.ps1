@@ -68,6 +68,21 @@ Soon "screen is gone" { (Screens) -eq 0 }
 $pipe = AskForScreen "60 150 1080 <2424>"
 Check "refuses nonsense ($answer)" ($answer -ne "ok")
 $pipe.Dispose()
+$squatted = $false
+try {
+    $s = New-Object IO.Pipes.NamedPipeServerStream "pane-screen", "InOut", 1
+    $s.Dispose()
+    $squatted = $true
+} catch {}
+Check "pipe name cannot be squatted" (!$squatted)
+# A client that connects and says nothing must time out so another client can still get a screen.
+$idle = New-Object IO.Pipes.NamedPipeClientStream ".", "pane-screen", "InOut"
+$idle.Connect(10000)
+$pipe = AskForScreen "60 150 1080 2424 2424 1080"
+Check "recovers after a silent client ($answer)" ($answer -eq "ok")
+$pipe.Dispose()
+$idle.Dispose()
+Soon "screen is gone again" { (Screens) -eq 0 }
 Stop-Service PaneScreen # It is the same program as the daemon.
 
 # What the app does when it is switched on.

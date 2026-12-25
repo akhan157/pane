@@ -9,10 +9,7 @@
 //! Windows removes together with the process that made it.
 
 use std::ffi::c_void;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::FromRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,8 +30,9 @@ use windows::Win32::Devices::Enumeration::Pnp::{
 };
 use windows::Win32::Devices::Properties::DEVPKEY_Device_HardwareIds;
 use windows::Win32::Foundation::{
-    CRYPT_E_EXISTS, ERROR_PIPE_CONNECTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS,
-    ERROR_SERVICE_NOT_ACTIVE, HLOCAL, LocalFree,
+    CRYPT_E_EXISTS, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED,
+    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, HANDLE, HLOCAL,
+    LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -48,13 +46,18 @@ use windows::Win32::Security::Cryptography::{
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
 };
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT,
 };
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 use windows::Win32::System::Services::*;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateEventW, INFINITE, WaitForSingleObject,
+};
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, w};
 
 use super::registry;
@@ -68,6 +71,12 @@ const PIPE_ACCESS: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;IU)");
 const SERVICE_ACCESS: PCWSTR =
     w!("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRP;;;IU)");
 const IDLE_END: Duration = Duration::from_secs(60);
+/// Time a client gets to send its request line or read a reply.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time to let a client read an error reply before disconnecting.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longer than any valid request.
+const MAX_REQUEST: usize = 128;
 
 const DEVICE: &str = r"SWD\Pane\PaneScreen";
 const DRIVER_KEY: PCWSTR = w!(r"SOFTWARE\MikeTheTech\VirtualDisplayDriver");
@@ -287,49 +296,188 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     });
     // In case it was ended while someone had a screen.
     restore_path();
-    let mut first = true;
+    // One pipe handle lives as long as the service does, so nobody can take the name between clients.
+    let Ok(pipe) = pipe() else { end(1) };
+    report(SERVICE_RUNNING, 0);
     loop {
-        let Ok(pipe) = pipe(first) else { end(1) };
-        if std::mem::take(&mut first) {
-            report(SERVICE_RUNNING, 0);
-        }
-        // SAFETY: just made, and `File` closes it.
-        let connection = unsafe { File::from_raw_handle(pipe.0) };
-        // SAFETY: as above. This waits for someone to connect.
-        match unsafe { ConnectNamedPipe(pipe, None) } {
-            Ok(()) => {}
-            Err(err) if err.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
-            Err(_) => continue,
+        if !connect_client(pipe) {
+            continue;
         }
         *IDLE.lock().unwrap() = None;
-        answer(connection);
+        answer(pipe);
+        // SAFETY: `pipe` is our persistent server handle.
+        let _ = unsafe { DisconnectNamedPipe(pipe) };
         *IDLE.lock().unwrap() = Some(Instant::now());
     }
 }
 
+struct Event(HANDLE);
+
+impl Event {
+    fn new() -> Result<Self> {
+        // SAFETY: manual-reset, initially nonsignaled, unnamed event.
+        Ok(Self(unsafe { CreateEventW(None, true, false, None)? }))
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: created by `Event::new` and closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Waits for a pending overlapped operation, cancelling it before returning on timeout so the
+/// caller's stack buffers are never touched after return.
+fn wait_overlapped(
+    pipe: HANDLE,
+    overlapped: &mut OVERLAPPED,
+    timeout: Option<Duration>,
+) -> Result<u32> {
+    let ms = timeout.map_or(INFINITE, |d| d.as_millis().min(u32::MAX as u128 - 1) as u32);
+    // SAFETY: `overlapped.hEvent` is a valid event owned by the caller.
+    let waited = unsafe { WaitForSingleObject(overlapped.hEvent, ms) };
+    let mut transferred = 0;
+    if waited == WAIT_OBJECT_0 {
+        // SAFETY: the operation completed; `pipe` and `overlapped` are valid.
+        unsafe { GetOverlappedResult(pipe, overlapped, &mut transferred, false)? };
+        Ok(transferred)
+    } else {
+        // SAFETY: cancel and wait for the kernel to finish touching `overlapped` and its buffer.
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(overlapped));
+            let _ = GetOverlappedResult(pipe, overlapped, &mut transferred, true);
+        }
+        bail!("timed out")
+    }
+}
+
+fn connect_client(pipe: HANDLE) -> bool {
+    let Ok(event) = Event::new() else {
+        return false;
+    };
+    let mut overlapped = OVERLAPPED {
+        hEvent: event.0,
+        ..Default::default()
+    };
+    // SAFETY: `pipe` is an overlapped named pipe and `overlapped` stays alive until completion.
+    match unsafe { ConnectNamedPipe(pipe, Some(&mut overlapped)) } {
+        Ok(()) => true,
+        Err(err) if err.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
+        Err(err) if err.code() == ERROR_IO_PENDING.to_hresult() => {
+            wait_overlapped(pipe, &mut overlapped, None).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+fn read_some(pipe: HANDLE, buf: &mut [u8], timeout: Option<Duration>) -> Result<usize> {
+    let event = Event::new()?;
+    let mut overlapped = OVERLAPPED {
+        hEvent: event.0,
+        ..Default::default()
+    };
+    // SAFETY: `buf` and `overlapped` stay alive until `GetOverlappedResult` completes.
+    match unsafe { ReadFile(pipe, Some(buf), None, Some(&mut overlapped)) } {
+        Ok(()) => {
+            let mut n = 0;
+            // SAFETY: synchronous completion; read byte count from overlapped result.
+            unsafe { GetOverlappedResult(pipe, &overlapped, &mut n, false)? };
+            Ok(n as usize)
+        }
+        Err(err) if err.code() == ERROR_IO_PENDING.to_hresult() => {
+            Ok(wait_overlapped(pipe, &mut overlapped, timeout)? as usize)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn read_line(pipe: HANDLE, timeout: Duration) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0u8; MAX_REQUEST];
+    let mut len = 0;
+    while len < buf.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("timed out");
+        }
+        let n = read_some(pipe, &mut buf[len..], Some(left))?;
+        if n == 0 {
+            break;
+        }
+        len += n;
+        if buf[..len].contains(&b'\n') {
+            break;
+        }
+    }
+    if len == buf.len() && !buf.contains(&b'\n') {
+        bail!("request too long");
+    }
+    Ok(String::from_utf8(buf[..len].to_vec())?)
+}
+
+fn write_line(pipe: HANDLE, line: &str, timeout: Duration) -> Result<()> {
+    let data = format!("{line}\n");
+    let bytes = data.as_bytes();
+    let deadline = Instant::now() + timeout;
+    let mut sent = 0;
+    while sent < bytes.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("timed out");
+        }
+        let event = Event::new()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        // SAFETY: `bytes` and `overlapped` stay alive until `GetOverlappedResult` completes.
+        let n = match unsafe { WriteFile(pipe, Some(&bytes[sent..]), None, Some(&mut overlapped)) }
+        {
+            Ok(()) => {
+                let mut n = 0;
+                // SAFETY: synchronous completion; read byte count from overlapped result.
+                unsafe { GetOverlappedResult(pipe, &overlapped, &mut n, false)? };
+                n as usize
+            }
+            Err(err) if err.code() == ERROR_IO_PENDING.to_hresult() => {
+                wait_overlapped(pipe, &mut overlapped, Some(left))? as usize
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if n == 0 {
+            bail!("pipe closed");
+        }
+        sent += n;
+    }
+    Ok(())
+}
+
 /// Serves one client until it is gone.
-fn answer(mut connection: File) {
-    let mut line = String::new();
-    // Longer than any request.
-    let read = BufReader::new((&connection).take(128)).read_line(&mut line);
-    let Ok(request) = read.map_err(|_| ()).and_then(|_| line.parse::<Request>()) else {
-        let _ = writeln!(connection, "that is not a screen size");
+fn answer(pipe: HANDLE) {
+    let Ok(line) = read_line(pipe, REQUEST_TIMEOUT) else {
+        return;
+    };
+    let Ok(request) = line.parse::<Request>() else {
+        if write_line(pipe, "that is not a screen size", REQUEST_TIMEOUT).is_ok() {
+            // Let the client read the error before the pipe is disconnected.
+            let _ = read_some(pipe, &mut [0], Some(DRAIN_TIMEOUT));
+        }
         return;
     };
     let monitor = match Monitor::plug_in(&request) {
         Ok(monitor) => monitor,
         Err(err) => {
-            let _ = writeln!(
-                connection,
-                "{}",
-                format!("{err:#}").replace(['\r', '\n'], " ")
-            );
+            let text = format!("{err:#}").replace(['\r', '\n'], " ");
+            if write_line(pipe, &text, REQUEST_TIMEOUT).is_ok() {
+                let _ = read_some(pipe, &mut [0], Some(DRAIN_TIMEOUT));
+            }
             return;
         }
     };
-    if writeln!(connection, "ok").is_ok() {
+    if write_line(pipe, "ok", REQUEST_TIMEOUT).is_ok() {
         // Nothing more is said. This returns when the client closes the pipe or ends.
-        let _ = connection.read(&mut [0]);
+        let _ = read_some(pipe, &mut [0], None);
     }
     drop(monitor);
 }
@@ -359,22 +507,23 @@ impl Drop for Access {
     }
 }
 
-fn pipe(first: bool) -> Result<windows::Win32::Foundation::HANDLE> {
+fn pipe() -> Result<HANDLE> {
+    pipe_at(PIPE)
+}
+
+fn pipe_at(name: &str) -> Result<HANDLE> {
     let access = Access::new(PIPE_ACCESS)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: access.0.0,
         bInheritHandle: false.into(),
     };
-    let mut mode = PIPE_ACCESS_DUPLEX;
-    if first {
-        // Nobody else may have taken the name.
-        mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
+    // Nobody else may have taken the name, and overlapped I/O lets stalled requests time out.
+    let mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED;
     // SAFETY: the attributes outlive the call.
     let pipe = unsafe {
         CreateNamedPipeW(
-            &HSTRING::from(PIPE),
+            &HSTRING::from(name),
             mode,
             PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
@@ -665,4 +814,114 @@ pub fn remove() -> Result<()> {
         let _ = std::fs::remove_file(folder.join(file));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn test_pipe_name() -> String {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        format!(
+            r"\\.\pipe\pane-screen-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    struct OwnedHandle(HANDLE);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            // SAFETY: owned test pipe handle.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    #[test]
+    fn persistent_pipe_blocks_second_instance_and_reuses_handle() {
+        let name = test_pipe_name();
+        let pipe = OwnedHandle(pipe_at(&name).expect("create test pipe"));
+        assert!(pipe_at(&name).is_err(), "second instance must be rejected");
+
+        for round in 0..2 {
+            let client_name = name.clone();
+            let client = std::thread::spawn(move || {
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&client_name)
+                    .expect("open pipe");
+                writeln!(f, "60 150 1080 2424").expect("write request");
+                let mut reply = String::new();
+                BufReader::new(f).read_line(&mut reply).expect("read reply");
+                reply
+            });
+            assert!(connect_client(pipe.0), "round {round} connect");
+            let line = read_line(pipe.0, REQUEST_TIMEOUT).expect("read line");
+            assert_eq!(line.trim(), "60 150 1080 2424");
+            write_line(pipe.0, "ok", REQUEST_TIMEOUT).expect("write reply");
+            assert_eq!(client.join().unwrap().trim(), "ok");
+            // SAFETY: persistent test pipe handle.
+            let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+            assert!(
+                pipe_at(&name).is_err(),
+                "pipe name must stay owned after disconnect (round {round})"
+            );
+        }
+    }
+
+    #[test]
+    fn stalled_client_times_out_and_next_client_succeeds() {
+        let name = test_pipe_name();
+        let pipe = OwnedHandle(pipe_at(&name).expect("create test pipe"));
+        let (done_tx, done_rx) = mpsc::channel();
+        let stall_name = name.clone();
+        let stalled = std::thread::spawn(move || {
+            let _f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&stall_name)
+                .expect("open stalled pipe");
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        assert!(connect_client(pipe.0));
+        let start = Instant::now();
+        assert!(read_line(pipe.0, Duration::from_millis(150)).is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "read_line hung past timeout: {:?}",
+            start.elapsed()
+        );
+        // SAFETY: persistent test pipe handle.
+        let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+        let _ = done_tx.send(());
+        stalled.join().unwrap();
+
+        let ok_name = name.clone();
+        let client = std::thread::spawn(move || {
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&ok_name)
+                .expect("open second pipe");
+            writeln!(f, "60 150 1080 2424").expect("write");
+            let mut reply = String::new();
+            BufReader::new(f).read_line(&mut reply).expect("read");
+            reply
+        });
+        assert!(connect_client(pipe.0));
+        assert_eq!(
+            read_line(pipe.0, REQUEST_TIMEOUT).unwrap().trim(),
+            "60 150 1080 2424"
+        );
+        write_line(pipe.0, "ok", REQUEST_TIMEOUT).unwrap();
+        assert_eq!(client.join().unwrap().trim(), "ok");
+        // SAFETY: persistent test pipe handle.
+        let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+    }
 }

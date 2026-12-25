@@ -1,24 +1,26 @@
 //! What the daemon needs from Windows.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tracing::debug;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Power::{
     PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
     PowerSetRequest,
 };
-use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSSendMessageW};
 use windows::Win32::System::Threading::{
-    POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    GetCurrentThreadId, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
 use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDTIMEOUT, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_SYSTEMMODAL, MB_YESNO,
-    MESSAGEBOX_RESULT,
+    CallNextHookEx, GetClassNameW, HCBT_ACTIVATE, HCBT_CREATEWND, HCBT_DESTROYWND, HHOOK, IDNO,
+    IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT, MessageBoxW,
+    PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_COMMAND,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -53,43 +55,137 @@ pub fn probe() -> Result<()> {
     }
 }
 
-/// Asks on the desktop and waits for the answer.
+/// Only one prompt dialog may exist at a time, even while a cancelled one is closing.
+static PROMPT_LOCK: Mutex<()> = Mutex::new(());
+
+struct PromptState {
+    hwnd: Option<isize>,
+    cancelled: bool,
+}
+
+thread_local! {
+    static HOOK_STATE: RefCell<Option<Arc<Mutex<PromptState>>>> = const { RefCell::new(None) };
+}
+
+fn is_dialog(hwnd: HWND) -> bool {
+    let mut name = [0u16; 16];
+    // SAFETY: `name` is a valid writable buffer.
+    let len = unsafe { GetClassNameW(hwnd, &mut name) } as usize;
+    len == 6 && String::from_utf16_lossy(&name[..len]) == "#32770"
+}
+
+fn dismiss(hwnd: HWND) {
+    // SAFETY: `WM_COMMAND` with `IDNO` asks a `MB_YESNO` message box to close as "No".
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0)) };
+}
+
+unsafe extern "system" fn cbt_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if matches!(
+        code as u32,
+        HCBT_CREATEWND | HCBT_ACTIVATE | HCBT_DESTROYWND
+    ) {
+        let hwnd = HWND(wparam.0 as *mut _);
+        HOOK_STATE.with(|slot| {
+            let Some(state) = slot.borrow().as_ref().cloned() else {
+                return;
+            };
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            match code as u32 {
+                HCBT_CREATEWND | HCBT_ACTIVATE if is_dialog(hwnd) => {
+                    if state.cancelled {
+                        dismiss(hwnd);
+                    } else if state.hwnd.is_none() {
+                        state.hwnd = Some(hwnd.0 as isize);
+                    }
+                }
+                HCBT_DESTROYWND if state.hwnd == Some(hwnd.0 as isize) => {
+                    state.hwnd = None;
+                }
+                _ => {}
+            }
+        });
+    }
+    // SAFETY: forward per Win32 hook contract.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+struct PromptGuard {
+    state: Arc<Mutex<PromptState>>,
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled = true;
+        if let Some(hwnd) = state.hwnd.take() {
+            dismiss(HWND(hwnd as *mut _));
+        }
+    }
+}
+
+struct HookGuard(HHOOK);
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        // SAFETY: installed on this thread by `show_prompt`.
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+        HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+fn show_prompt(text: &str, state: &Arc<Mutex<PromptState>>) -> Result<MESSAGEBOX_RESULT> {
+    let _serial = PROMPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if state.lock().unwrap_or_else(|e| e.into_inner()).cancelled {
+        return Ok(IDNO);
+    }
+    HOOK_STATE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(state)));
+    // SAFETY: installed only for the current thread and removed by `HookGuard`.
+    let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(cbt_hook), None, GetCurrentThreadId()) };
+    let _hook = match hook {
+        Ok(hook) => HookGuard(hook),
+        Err(err) => {
+            HOOK_STATE.with(|slot| *slot.borrow_mut() = None);
+            return Err(err.into());
+        }
+    };
+    let title = HSTRING::from("Allow a new device to control this PC?");
+    let text = HSTRING::from(text);
+    let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST;
+    // SAFETY: strings outlive the call; hook clears `hwnd` before destruction.
+    let answer = unsafe { MessageBoxW(None, &text, &title, style) };
+    state.lock().unwrap_or_else(|e| e.into_inner()).hwnd = None;
+    if answer.0 == 0 {
+        return Err(windows::core::Error::from_thread().into());
+    }
+    Ok(answer)
+}
+
+/// Asks on the desktop and waits for the answer. Closes the dialog if cancelled or timed out.
 pub async fn prompt(device: &str, code: &str, timeout: Duration) -> Result<Decision> {
     let text = format!(
         "“{device}” wants full access to your screen, keyboard and mouse.\n\n\
          Allow it only if it shows this code: {code}"
     );
-    let answer = tokio::task::spawn_blocking(move || {
-        let (title, text) = (
-            HSTRING::from("Allow a new device to control this PC?"),
-            text,
-        );
-        let text = HSTRING::from(text);
-        let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_SYSTEMMODAL;
-        let mut answer = MESSAGEBOX_RESULT::default();
-        // SAFETY: lengths are in bytes and those of the texts, which outlive the call.
-        unsafe {
-            WTSSendMessageW(
-                None,
-                WTSGetActiveConsoleSessionId(),
-                windows::core::PCWSTR(title.as_ptr()),
-                title.len() as u32 * 2,
-                windows::core::PCWSTR(text.as_ptr()),
-                text.len() as u32 * 2,
-                style,
-                timeout.as_secs().max(1) as u32,
-                &mut answer,
-                true,
-            )?;
-        }
-        anyhow::Ok(answer)
-    })
-    .await??;
-    Ok(match answer {
-        IDYES => Decision::Allowed,
-        IDTIMEOUT => Decision::TimedOut,
-        _ => Decision::Denied,
-    })
+    let state = Arc::new(Mutex::new(PromptState {
+        hwnd: None,
+        cancelled: false,
+    }));
+    let _guard = PromptGuard {
+        state: Arc::clone(&state),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("pane-prompt".into())
+        .spawn(move || {
+            let _ = tx.send(show_prompt(&text, &state));
+        })?;
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(Ok(IDYES))) => Ok(Decision::Allowed),
+        Ok(Ok(Ok(_))) => Ok(Decision::Denied),
+        Ok(Ok(Err(err))) => Err(err),
+        Ok(Err(_)) => bail!("the prompt ended without an answer"),
+        Err(_) => Ok(Decision::TimedOut),
+    }
 }
 
 pub fn downloads() -> Option<PathBuf> {
@@ -165,5 +261,36 @@ impl Drop for KeepAwake {
             }
             let _ = CloseHandle(handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_cancelled_prompt_skips_dialog() {
+        let state = Arc::new(Mutex::new(PromptState {
+            hwnd: None,
+            cancelled: true,
+        }));
+        assert_eq!(show_prompt("unused", &state).unwrap(), IDNO);
+    }
+
+    #[tokio::test]
+    async fn timed_out_prompt_dismisses_and_releases_lock() {
+        let result = prompt("Test Phone", "123 456", Duration::from_millis(200)).await;
+        if let Ok(decision) = result {
+            assert_eq!(decision, Decision::TimedOut);
+        }
+        // If the dialog were still stuck open, its thread would still hold PROMPT_LOCK.
+        let acquired = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(|| {
+                let _guard = PROMPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            }),
+        )
+        .await;
+        assert!(acquired.is_ok(), "prompt dialog did not close on timeout");
     }
 }
