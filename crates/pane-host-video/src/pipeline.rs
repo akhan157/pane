@@ -321,6 +321,14 @@ struct Wake {
     refine_waiting: Option<Instant>,
 }
 
+/// The pointer as the client should see it.
+struct Pointer {
+    tracker: CursorTracker,
+    /// The newest shape and position not sent yet. They wait here while the stream is paused.
+    shape: Option<VideoEvent>,
+    pos: Option<VideoEvent>,
+}
+
 struct Shared {
     session_epoch: u32,
     paused: AtomicBool,
@@ -330,7 +338,7 @@ struct Shared {
     in_flight: Mutex<InFlight>,
     wake: Mutex<Wake>,
     wake_cv: Condvar,
-    cursor_tracker: Mutex<CursorTracker>,
+    pointer: Mutex<Pointer>,
     /// Unbounded on purpose: video volume is bounded by `InFlight`, and silently dropping an
     /// encoded frame would corrupt every frame that references it.
     events: mpsc::UnboundedSender<VideoEvent>,
@@ -369,7 +377,11 @@ impl Shared {
             in_flight: Mutex::new(InFlight::default()),
             wake: Mutex::new(Wake::default()),
             wake_cv: Condvar::new(),
-            cursor_tracker: Mutex::new(CursorTracker::new()),
+            pointer: Mutex::new(Pointer {
+                tracker: CursorTracker::new(),
+                shape: None,
+                pos: None,
+            }),
             events,
         }
     }
@@ -398,6 +410,20 @@ impl Shared {
         self.wake_cv.notify_one();
     }
 
+    /// Sends what is new about the pointer, unless the stream is paused.
+    fn send_pointer(&self, pointer: &mut Pointer) {
+        if self.paused() {
+            return;
+        }
+        // The shape goes first, as the position refers to it.
+        for event in [pointer.shape.take(), pointer.pos.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = self.events.send(event);
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
@@ -419,6 +445,7 @@ impl VideoControlHandle {
         if paused {
             self.shared.schedule_refine(None);
         } else {
+            self.shared.send_pointer(&mut lock(&self.shared.pointer));
             self.restart_stream();
         }
         debug!(paused, "VideoPipeline pause state updated");
@@ -622,9 +649,7 @@ fn handle_captured_frame(shared: &Shared, frame: &CapturedFrame<'_>) {
         return;
     }
     // The cursor travels separately from video, so it is handled even without new pixels.
-    if !shared.paused() {
-        forward_cursor(shared, frame);
-    }
+    forward_cursor(shared, frame);
     if !frame.has_video_damage() {
         return;
     }
@@ -919,7 +944,8 @@ fn forward_cursor(shared: &Shared, frame: &CapturedFrame<'_>) {
             .as_ref()
             .map(|(rgba, w, h, hx, hy)| (rgba.as_slice(), *w, *h, *hx, *hy));
 
-        let update = lock(&shared.cursor_tracker).update(
+        let mut pointer = lock(&shared.pointer);
+        let update = pointer.tracker.update(
             cur.x,
             cur.y,
             frame.width.max(1),
@@ -930,7 +956,7 @@ fn forward_cursor(shared: &Shared, frame: &CapturedFrame<'_>) {
         match update {
             Ok((shape_opt, pos_opt)) => {
                 if let Some(s) = shape_opt {
-                    let _ = shared.events.send(VideoEvent::CursorShape {
+                    pointer.shape = Some(VideoEvent::CursorShape {
                         shape_id: s.shape_id,
                         width: s.width,
                         height: s.height,
@@ -941,7 +967,7 @@ fn forward_cursor(shared: &Shared, frame: &CapturedFrame<'_>) {
                     });
                 }
                 if let Some(p) = pos_opt {
-                    let _ = shared.events.send(VideoEvent::CursorPos {
+                    pointer.pos = Some(VideoEvent::CursorPos {
                         seq: p.seq,
                         norm_x: p.norm_x,
                         norm_y: p.norm_y,
@@ -949,6 +975,7 @@ fn forward_cursor(shared: &Shared, frame: &CapturedFrame<'_>) {
                         visible: p.visible,
                     });
                 }
+                shared.send_pointer(&mut pointer);
             }
             Err(err) => debug!("cursor tracking error: {err:#}"),
         }
@@ -959,7 +986,7 @@ fn forward_cursor(shared: &Shared, frame: &CapturedFrame<'_>) {
 mod tests {
     use super::*;
     use crate::encoder::EncodedPacket;
-    use crate::frame::{CapturedPixels, PixelFormat};
+    use crate::frame::{CapturedCursor, CapturedCursorBitmap, CapturedPixels, PixelFormat};
 
     const W: u32 = 640;
     const H: u32 = 360;
@@ -1170,6 +1197,55 @@ mod tests {
             );
         }
 
+        /// Delivers a cursor-only update: a 4x4 pointer of one colour.
+        fn point(&mut self, x: i32, shade: u8) {
+            self.capture_us += 1000;
+            let px = [shade, shade, shade, 255].repeat(16);
+            handle_captured_frame(
+                &self.shared,
+                &CapturedFrame {
+                    capture_us: self.capture_us,
+                    pts_ns: 0,
+                    seq: 0,
+                    width: W,
+                    height: H,
+                    format: PixelFormat::Bgrx,
+                    pixels: CapturedPixels::None,
+                    has_damage_meta: true,
+                    damage: Vec::new(),
+                    cursor: Some(CapturedCursor {
+                        id: 1,
+                        x,
+                        y: 0,
+                        hotspot_x: 0,
+                        hotspot_y: 0,
+                        visible: true,
+                        bitmap: Some(CapturedCursorBitmap {
+                            format: PixelFormat::Bgra,
+                            width: 4,
+                            height: 4,
+                            stride: 16,
+                            pixels: &px,
+                        }),
+                    }),
+                },
+            );
+        }
+
+        /// The pointer events waiting to be sent, as `(shape_id, None)` for a shape and
+        /// `(shape_id, Some(norm_x))` for a position.
+        fn cursor_events(&mut self) -> Vec<(u32, Option<u16>)> {
+            std::iter::from_fn(|| self.rx.try_recv().ok())
+                .filter_map(|e| match e {
+                    VideoEvent::CursorShape { shape_id, .. } => Some((shape_id, None)),
+                    VideoEvent::CursorPos {
+                        shape_id, norm_x, ..
+                    } => Some((shape_id, Some(norm_x))),
+                    _ => None,
+                })
+                .collect()
+        }
+
         fn next(&mut self, within_ms: u64) -> Option<VideoFrameHeader> {
             let end = Instant::now() + Duration::from_millis(within_ms);
             loop {
@@ -1300,6 +1376,33 @@ mod tests {
             }
         }
         assert_eq!(newest, rig.capture_us);
+    }
+
+    #[test]
+    fn pointer_changes_during_a_pause_arrive_on_resume() {
+        let mut rig = Rig::new();
+        rig.point(0, 10);
+        let before = rig.cursor_events();
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        rig.ctrl.set_paused(true);
+        rig.point(100, 20);
+        rig.point(W as i32 - 1, 30);
+        assert_eq!(rig.cursor_events(), [], "nothing is sent while paused");
+
+        // Only the newest shape and position count, and the pointer need not move again.
+        rig.ctrl.set_paused(false);
+        let after = rig.cursor_events();
+        assert_eq!(after.len(), 2, "{after:?}");
+        let (shape, None) = after[0] else {
+            panic!("the shape must come before the position: {after:?}");
+        };
+        assert_ne!(shape, before[0].0);
+        assert_eq!(after[1], (shape, Some(u16::MAX)));
+
+        // Nothing is repeated later.
+        rig.point(W as i32 - 1, 30);
+        assert_eq!(rig.cursor_events(), []);
     }
 
     #[test]
