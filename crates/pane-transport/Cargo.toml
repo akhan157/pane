@@ -30,4 +30,4 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # The version mdns-sd uses, so that both know an interface by the same name.
-if-addrs = "0.15"
+if-addrs = "0.16"
