@@ -544,11 +544,6 @@ impl EfficiencyProfileGuard {
         })
     }
 
-    /// Reads the current live KDE/KWin settings without modifying anything.
-    pub fn read_live_snapshot() -> Result<EfficiencySnapshot> {
-        capture_snapshot(&SystemKdeBackend)
-    }
-
     pub fn snapshot(&self) -> &EfficiencySnapshot {
         &self.snapshot
     }
@@ -821,14 +816,5 @@ mod tests {
             Some("0.25")
         );
         assert!(mock.is_effect_loaded("blur").unwrap());
-    }
-
-    #[test]
-    fn live_kde_snapshot_read_succeeds_without_mutating() {
-        // Read-only probe against live CachyOS KDE environment
-        if let Ok(snap) = EfficiencyProfileGuard::read_live_snapshot() {
-            // Snapshot captured cleanly without altering user settings
-            let _ = snap.animation_duration_factor;
-        }
     }
 }

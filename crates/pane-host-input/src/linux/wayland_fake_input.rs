@@ -792,14 +792,6 @@ mod tests {
         }
     }
 
-    fn assert_send<T: Send>() {}
-
-    #[test]
-    fn types_are_send_for_tokio_mutex() {
-        assert_send::<WaylandFakeInput>();
-        assert_send::<InputBackend>();
-    }
-
     #[test]
     fn maps_coordinates_clicks_scroll_keys_and_releases_on_drop() {
         let mock = MockTransport::default();

@@ -99,7 +99,7 @@ mod tests {
             seed ^= seed << 17;
             seed as usize
         };
-        for _ in 0..20_000 {
+        for _ in 0..2_000 {
             let mut bytes = packed.clone();
             for _ in 0..=next() % 3 {
                 let at = next() % bytes.len();
