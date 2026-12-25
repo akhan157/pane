@@ -84,6 +84,25 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// What the desktop with the user's programs is called.
+pub const USERS: &str = "Default";
+
+pub fn name(desktop: HDESK) -> windows::core::Result<String> {
+    let mut name = [0u16; 64];
+    // SAFETY: the size is that of the buffer.
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32,
+            None,
+        )?;
+    }
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..len]))
+}
+
 /// The desktop that is in front now. This thread works on it.
 #[derive(Default)]
 struct Front {
@@ -100,20 +119,13 @@ impl Front {
                 false,
                 DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
             )?;
-            let mut name = [0u16; 64];
-            let named = GetUserObjectInformationW(
-                HANDLE(desktop.0),
-                UOI_NAME,
-                Some(name.as_mut_ptr().cast()),
-                size_of_val(&name) as u32,
-                None,
-            );
-            if let Err(err) = named.and_then(|()| SetThreadDesktop(desktop)) {
-                let _ = CloseDesktop(desktop);
-                return Err(err.into());
+            match name(desktop).and_then(|name| SetThreadDesktop(desktop).map(|()| name)) {
+                Ok(name) => self.name = name,
+                Err(err) => {
+                    let _ = CloseDesktop(desktop);
+                    return Err(err.into());
+                }
             }
-            let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-            self.name = String::from_utf16_lossy(&name[..len]);
             if let Some(old) = self.desktop.replace(desktop) {
                 let _ = CloseDesktop(old);
             }
@@ -214,7 +226,7 @@ enum May {
 /// daemon reaches by itself.
 fn may_press(front: &str, meant: Desk, prompts: bool, signing_in: impl FnOnce() -> bool) -> May {
     let is = |name: &str| front.eq_ignore_ascii_case(name);
-    if is("Default") != (meant == Desk::User) {
+    if is(USERS) != (meant == Desk::User) {
         return May::Nothing;
     }
     if prompts || is("Winlogon") && signing_in() {
@@ -380,7 +392,7 @@ fn look(pipe: &Pipe, daemon: &Handle) -> Result<()> {
     loop {
         // The daemon reads the picture until it asks for the next one.
         pipe.read(&mut [0], EYES_IDLE)?;
-        let apart = front.follow().is_ok() && !front.is("Default");
+        let apart = front.follow().is_ok() && !front.is(USERS);
         let mut now = Look {
             state: match (apart, apart && locked()) {
                 (false, _) => State::Gone,

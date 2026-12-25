@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint,
 };
 
+use crate::helper::{USERS, name};
 use crate::pipe::{Handle, Pipe};
 use crate::server::{SERVICE, prompts_allowed};
 use crate::service;
@@ -46,17 +47,18 @@ const PAUSE: Duration = Duration::from_secs(3);
 /// While Windows locks, the page for the password is there for a moment before the clock is.
 const SETTLE: Duration = Duration::from_millis(300);
 
-/// Whether a desktop is in front that this process cannot reach.
+/// Whether another desktop than the user's is in front, where this process sees and reaches nothing.
 pub fn is_apart() -> bool {
     // SAFETY: closed right away.
     unsafe {
-        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
-            Ok(desktop) => {
-                let _ = CloseDesktop(desktop);
-                false
-            }
-            Err(_) => true,
-        }
+        let Ok(desktop) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
+            return true;
+        };
+        // That of a screen saver can be opened, but is another one all the same.
+        let name = name(desktop);
+        let _ = CloseDesktop(desktop);
+        name.is_ok_and(|name| !name.eq_ignore_ascii_case(USERS))
     }
 }
 
