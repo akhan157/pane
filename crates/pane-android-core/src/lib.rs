@@ -1,7 +1,7 @@
 //! Native half of the Android app: hardware video decoding straight onto a `Surface`, and the JNI
 //! bridge between `io.github.akhan157.pane.Native` and [`pane_client::Client`].
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 mod audio;
 #[cfg(target_os = "android")]
 mod codec;
