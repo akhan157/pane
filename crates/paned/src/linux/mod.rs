@@ -84,14 +84,19 @@ trait PowerManagement {
     fn inhibit(&self, application: &str, reason: &str) -> zbus::Result<u32>;
 }
 
-/// Closes the notification however the wait ends, including the phone giving up.
+/// Closes the notification however the wait ends, including the phone giving up. Not one that is
+/// closed already: the desktop keeps those in its history, and closing it again removes it there.
 struct OpenNotification {
     proxy: NotificationsProxy<'static>,
     id: u32,
+    closed: bool,
 }
 
 impl Drop for OpenNotification {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         let (proxy, id) = (self.proxy.clone(), self.id);
         tokio::spawn(async move {
             let _ = proxy.close_notification(id).await;
@@ -102,14 +107,14 @@ impl Drop for OpenNotification {
 /// Shows a notification and waits until one of its `actions` (key and label in turn) is chosen, or
 /// it is closed. `body` is markup.
 async fn notify(
+    bus: &zbus::Connection,
     icon: &str,
     title: &str,
     body: &str,
     actions: &[&str],
     urgent: bool,
 ) -> Result<Option<String>> {
-    let bus = zbus::Connection::session().await?;
-    let proxy = NotificationsProxy::new(&bus).await?;
+    let proxy = NotificationsProxy::new(bus).await?;
     let mut chosen = proxy.receive_action_invoked().await?;
     let mut closed = proxy.receive_notification_closed().await?;
     let mut hints = HashMap::from([("desktop-entry", Value::from("io.github.akhan157.pane.host"))]);
@@ -121,9 +126,10 @@ async fn notify(
         .notify("Pane", 0, icon, title, body, actions, hints, expire)
         .await
         .context("show a notification")?;
-    let _open = OpenNotification {
+    let mut open = OpenNotification {
         proxy: proxy.clone(),
         id,
+        closed: false,
     };
     loop {
         tokio::select! {
@@ -134,6 +140,7 @@ async fn notify(
             }
             Some(sig) = closed.next() => {
                 if let Ok(args) = sig.args() && args.id == id {
+                    open.closed = true;
                     return Ok(None);
                 }
             }
@@ -154,7 +161,9 @@ pub async fn prompt(device: &str, code: &str, timeout: Duration) -> Result<Decis
         "“{device}” wants full access to your screen, keyboard and mouse.<br/>\
          Allow it only if it shows this code: <b>{code}</b>"
     );
+    let bus = zbus::Connection::session().await?;
     let asked = notify(
+        &bus,
         "smartphone",
         "Allow a new device to control this PC?",
         &body,
@@ -204,7 +213,8 @@ pub async fn files_arrived(files: &[PathBuf]) -> Result<()> {
         ),
     };
     actions.extend(["folder", "Show in folder"]);
-    let chosen = notify("document-save", &title, &body, &actions, false).await?;
+    let bus = zbus::Connection::session().await?;
+    let chosen = notify(&bus, "document-save", &title, &body, &actions, false).await?;
     let open = match (chosen.as_deref(), files) {
         (Some("default" | "open"), [file]) => file,
         (Some(_), _) => &folder,
@@ -267,5 +277,86 @@ impl KeepAwake {
                 .inspect_err(|err| debug!("Could not keep the PC awake: {err}"))
                 .ok(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+    use zbus::object_server::SignalEmitter;
+
+    const PATH: &str = "/org/freedesktop/Notifications";
+
+    /// A desktop that only writes down which notifications it is told to close.
+    struct Desktop(mpsc::UnboundedSender<Option<u32>>);
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Desktop {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &self,
+            _app: &str,
+            _replaces: u32,
+            _icon: &str,
+            _title: &str,
+            _body: &str,
+            _actions: Vec<String>,
+            _hints: HashMap<String, Value<'_>>,
+            _expire: i32,
+        ) -> u32 {
+            let _ = self.0.send(None);
+            7
+        }
+        fn close_notification(&self, id: u32) {
+            let _ = self.0.send(Some(id));
+        }
+        #[zbus(signal)]
+        async fn notification_closed(
+            emitter: &SignalEmitter<'_>,
+            id: u32,
+            reason: u32,
+        ) -> zbus::Result<()>;
+    }
+
+    #[tokio::test]
+    async fn only_open_notifications_are_closed() {
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (tx, mut calls) = mpsc::unbounded_channel();
+        let guid = zbus::Guid::generate();
+        let desktop = zbus::connection::Builder::unix_stream(theirs)
+            .server(guid)
+            .unwrap()
+            .p2p()
+            .serve_at(PATH, Desktop(tx))
+            .unwrap()
+            .build();
+        let bus = zbus::connection::Builder::unix_stream(ours).p2p().build();
+        let (desktop, bus) = tokio::try_join!(desktop, bus).unwrap();
+        let wait = Duration::from_secs(5);
+
+        // Missed by the owner: it has to stay in the desktop's history.
+        let show = {
+            let bus = bus.clone();
+            tokio::spawn(async move { notify(&bus, "", "", "", &[], false).await })
+        };
+        let shown = tokio::time::timeout(wait, calls.recv()).await.unwrap();
+        assert_eq!(shown, Some(None));
+        let emitter = SignalEmitter::new(&desktop, PATH).unwrap();
+        Desktop::notification_closed(&emitter, 7, 1).await.unwrap();
+        let answer = tokio::time::timeout(wait, show).await.unwrap().unwrap();
+        assert_eq!(answer.unwrap(), None);
+        let more = tokio::time::timeout(Duration::from_millis(300), calls.recv()).await;
+        assert!(more.is_err(), "closed again: {more:?}");
+
+        // Nobody waits for the answer any more: it has to go.
+        let show = tokio::spawn(async move { notify(&bus, "", "", "", &[], true).await });
+        let shown = tokio::time::timeout(wait, calls.recv()).await.unwrap();
+        assert_eq!(shown, Some(None));
+        // Until the answer to "notify" has arrived.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        show.abort();
+        let closed = tokio::time::timeout(wait, calls.recv()).await.unwrap();
+        assert_eq!(closed, Some(Some(7)));
     }
 }
