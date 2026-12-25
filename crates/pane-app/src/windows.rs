@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use pane_control::{AppRequest, Request};
 use slint::winit_030::winit::window::WindowAttributes;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW,
-    RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_USERS, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
+    REG_LINK, REG_OPTION_OPEN_LINK, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_SZ, RegCloseKey,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -211,13 +213,101 @@ pub async fn after_install() -> Result<()> {
     Ok(())
 }
 
+/// What the daemon knows of screens.
+const PANE_KEY: PCWSTR = w!(r"Software\Pane");
+const SIZES: PCWSTR = w!("Sizes");
+
+/// Removes Pane's per-user registry entries from `root` without following symlinks.
+fn clean_user_hive(root: HKEY) {
+    // SAFETY: names are constants; `root` is a valid open registry key.
+    unsafe {
+        let _ = RegDeleteKeyValueW(root, RUN, APP);
+        let _ = RegDeleteKeyValueW(root, RUN, SERVICE);
+        let mut pane = HKEY::default();
+        if RegOpenKeyExW(
+            root,
+            PANE_KEY,
+            Some(REG_OPTION_OPEN_LINK.0),
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut pane,
+        ) == ERROR_SUCCESS
+        {
+            let mut kind = REG_VALUE_TYPE::default();
+            let is_link = RegQueryValueExW(
+                pane,
+                w!("SymbolicLinkValue"),
+                None,
+                Some(&mut kind),
+                None,
+                None,
+            ) == ERROR_SUCCESS
+                && kind == REG_LINK;
+            if !is_link {
+                let _ = RegDeleteValueW(pane, SIZES);
+                let _ = RegCloseKey(pane);
+                let _ = RegDeleteKeyW(root, PANE_KEY);
+            } else {
+                let _ = RegCloseKey(pane);
+            }
+        }
+    }
+}
+
 /// Leaves nothing behind that starts at sign-in. Pairings and settings stay.
+///
+/// Inno Setup runs the uninstaller elevated and cannot switch back to the original user, so we
+/// clean every loaded user hive under `HKEY_USERS` in addition to `HKEY_CURRENT_USER`.
 pub async fn before_uninstall() -> Result<()> {
     set_start(APP, None)?;
     set_start(SERVICE, None)?;
-    // What the daemon knows of screens.
-    // SAFETY: a constant name, used by nothing but Pane.
-    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Pane")) };
+    clean_user_hive(HKEY_CURRENT_USER);
+    let mut index = 0u32;
+    let mut buf = [0u16; 256];
+    loop {
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` is valid for `len` u16 elements.
+        let status = unsafe {
+            RegEnumKeyExW(
+                HKEY_USERS,
+                index,
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        index += 1;
+        if status != ERROR_SUCCESS {
+            continue;
+        }
+        let name = String::from_utf16_lossy(&buf[..len as usize]);
+        if name.eq_ignore_ascii_case(".DEFAULT") || name.to_ascii_lowercase().ends_with("_classes")
+        {
+            continue;
+        }
+        let subkey = HSTRING::from(&name);
+        let mut user = HKEY::default();
+        // SAFETY: `subkey` outlives the call; closed immediately after cleaning.
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_USERS,
+                &subkey,
+                Some(0),
+                KEY_READ | KEY_WRITE,
+                &mut user,
+            )
+        } == ERROR_SUCCESS
+        {
+            clean_user_hive(user);
+            // SAFETY: opened just above.
+            let _ = unsafe { RegCloseKey(user) };
+        }
+    }
     quit().await
 }
 
@@ -271,4 +361,85 @@ pub fn autostart() -> bool {
 
 pub fn set_autostart(on: bool, program: &Path) -> Result<()> {
     set_start(APP, on.then_some((program, "--tray")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Registry::{
+        REG_OPTION_NON_VOLATILE, RegCreateKeyExW, RegDeleteTreeW,
+    };
+
+    #[test]
+    fn clean_user_hive_removes_only_pane_entries() {
+        let subkey = HSTRING::from(format!(
+            r"Software\PaneTestUninstall-{}",
+            std::process::id()
+        ));
+        let mut root = HKEY::default();
+        // SAFETY: creates a temporary test key under HKCU.
+        assert_eq!(
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &subkey,
+                    None,
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_READ | KEY_WRITE,
+                    None,
+                    &mut root,
+                    None,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        let value = HSTRING::from("example");
+        let bytes = (value.len() as u32 + 1) * 2;
+        let data = Some(value.as_ptr().cast());
+        // SAFETY: `root` is a valid temporary test key.
+        unsafe {
+            assert_eq!(
+                RegSetKeyValueW(root, RUN, APP, REG_SZ.0, data, bytes),
+                ERROR_SUCCESS
+            );
+            assert_eq!(
+                RegSetKeyValueW(root, RUN, SERVICE, REG_SZ.0, data, bytes),
+                ERROR_SUCCESS
+            );
+            assert_eq!(
+                RegSetKeyValueW(root, RUN, w!("OtherApp"), REG_SZ.0, data, bytes),
+                ERROR_SUCCESS
+            );
+            assert_eq!(
+                RegSetKeyValueW(root, PANE_KEY, SIZES, REG_SZ.0, data, bytes),
+                ERROR_SUCCESS
+            );
+        }
+
+        clean_user_hive(root);
+
+        // SAFETY: checking values in our temporary test key.
+        unsafe {
+            assert_eq!(
+                RegGetValueW(root, RUN, APP, RRF_RT_REG_SZ, None, None, None),
+                ERROR_FILE_NOT_FOUND
+            );
+            assert_eq!(
+                RegGetValueW(root, RUN, SERVICE, RRF_RT_REG_SZ, None, None, None),
+                ERROR_FILE_NOT_FOUND
+            );
+            assert_eq!(
+                RegGetValueW(root, RUN, w!("OtherApp"), RRF_RT_REG_SZ, None, None, None),
+                ERROR_SUCCESS
+            );
+            let mut pane = HKEY::default();
+            assert_eq!(
+                RegOpenKeyExW(root, PANE_KEY, Some(0), KEY_READ, &mut pane),
+                ERROR_FILE_NOT_FOUND
+            );
+            let _ = RegCloseKey(root);
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &subkey);
+        }
+    }
 }

@@ -105,6 +105,8 @@ var
   Code: Integer;
 begin
   if Step = usUninstall then begin
+    { Inno Setup does not support ExecAsOriginalUser during uninstall; --before-uninstall cleans
+      every loaded user hive under HKEY_USERS so standard-user sign-in entries are still removed. }
     Exec(ExpandConstant('{app}\pane-app.exe'), '--before-uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
     EndByForce;
     Exec(ExpandConstant('{app}\paned.exe'), 'screen-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
