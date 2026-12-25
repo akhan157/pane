@@ -1184,6 +1184,7 @@ impl Drop for ScreencastCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn probe_live_kwin_wayland_screencast() {
@@ -1208,6 +1209,112 @@ mod tests {
             lw >= 320 && lh >= 240,
             "expected valid logical size, got {lw}x{lh}"
         );
+    }
+
+    #[repr(C)]
+    struct TestBuffer {
+        has_picture: bool,
+        id: u32,
+        cursor_bitmap: u32,
+    }
+
+    unsafe extern "C" {
+        fn pane_pw_test_process(
+            buffers: *const TestBuffer,
+            count: u32,
+            on_frame: PanePwFrameCallback,
+            user_data: *mut c_void,
+        ) -> u32;
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Seen {
+        /// The buffer whose pixels are shown, and those whose damage came with it.
+        picture: Option<(u8, Vec<u16>)>,
+        cursor_x: Option<i32>,
+        bitmap: Option<u16>,
+    }
+
+    /// What arrives when these `(id, has_picture, cursor_bitmap)` buffers are queued at once.
+    fn process(buffers: &[(u32, bool, u32)]) -> Seen {
+        let raw: Vec<TestBuffer> = buffers
+            .iter()
+            .map(|&(id, has_picture, cursor_bitmap)| TestBuffer {
+                has_picture,
+                id,
+                cursor_bitmap,
+            })
+            .collect();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let out = seen.clone();
+        let mut cb = CallbackBox {
+            on_frame: Box::new(move |f| {
+                let mut seen = out.lock().unwrap();
+                if let CapturedPixels::Cpu { data, .. } = f.pixels {
+                    assert!(seen.picture.is_none(), "one picture per round");
+                    let mut damage: Vec<u16> = f.damage.iter().map(|d| d.x).collect();
+                    damage.sort();
+                    seen.picture = Some((data[0], damage));
+                }
+                if let Some(c) = f.cursor {
+                    seen.cursor_x = Some(c.x);
+                    seen.bitmap = c.bitmap.map(|b| b.width).or(seen.bitmap);
+                }
+            }),
+        };
+        let returned = unsafe {
+            pane_pw_test_process(
+                raw.as_ptr(),
+                raw.len() as u32,
+                pw_frame_trampoline,
+                &mut cb as *mut CallbackBox as *mut c_void,
+            )
+        };
+        assert_eq!(returned as usize, buffers.len(), "every buffer goes back");
+        drop(cb);
+        Arc::try_unwrap(seen).unwrap().into_inner().unwrap()
+    }
+
+    #[test]
+    fn a_pointer_update_does_not_hide_the_picture_before_it() {
+        // (queued buffers, picture and its damage, pointer position, pointer shape)
+        type Case<'a> = (
+            &'a [(u32, bool, u32)],
+            Option<(u8, Vec<u16>)>,
+            i32,
+            Option<u16>,
+        );
+        let cases: [Case; 6] = [
+            (&[(1, true, 0)], Some((1, vec![1])), 1, None),
+            (&[(1, false, 3)], None, 1, Some(3)),
+            (&[(1, true, 0), (2, false, 0)], Some((1, vec![1])), 2, None),
+            (
+                &[(1, true, 3), (2, false, 0)],
+                Some((1, vec![1])),
+                2,
+                Some(3),
+            ),
+            (
+                &[(1, true, 3), (2, false, 4), (3, false, 0)],
+                Some((1, vec![1])),
+                3,
+                Some(4),
+            ),
+            (
+                &[(1, true, 3), (2, false, 0), (3, true, 0), (4, false, 0)],
+                Some((3, vec![1, 3])),
+                4,
+                Some(3),
+            ),
+        ];
+        for (buffers, picture, x, bitmap) in cases {
+            let want = Seen {
+                picture,
+                cursor_x: Some(x),
+                bitmap,
+            };
+            assert_eq!(process(buffers), want, "{buffers:?}");
+        }
     }
 
     #[test]

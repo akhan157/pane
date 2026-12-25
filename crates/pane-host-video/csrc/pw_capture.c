@@ -328,6 +328,22 @@ static bool has_cursor_bitmap(struct spa_buffer *buf) {
     return spa_meta_cursor_is_valid(mc) && mc->bitmap_offset >= sizeof(struct spa_meta_cursor);
 }
 
+/* KWin marks buffers that only move the pointer as corrupted: in the chunk, older versions in the
+ * header. Their pixels are leftovers of an earlier picture. */
+static bool has_picture(struct spa_buffer *buf) {
+    const struct spa_meta_header *hdr = (const struct spa_meta_header *)spa_buffer_find_meta_data(
+        buf, SPA_META_Header, sizeof(*hdr)
+    );
+    if (hdr && (hdr->flags & SPA_META_HEADER_FLAG_CORRUPTED)) {
+        return false;
+    }
+    if (buf->n_datas == 0 || !buf->datas[0].chunk) {
+        return false;
+    }
+    const struct spa_chunk *chunk = buf->datas[0].chunk;
+    return chunk->size > 0 && !(chunk->flags & SPA_CHUNK_FLAG_CORRUPTED);
+}
+
 static void deliver_buffer(struct PanePwStream *ctx, struct pw_buffer *b, bool cursor_only);
 
 static void on_stream_process(void *data) {
@@ -340,28 +356,45 @@ static void on_stream_process(void *data) {
         return;
     }
 
-    /* Always pick the newest buffer to avoid queue buildup; recycle stale ones. */
-    struct pw_buffer *b = NULL;
+    /* Show only the newest picture to avoid queue buildup. A buffer that only moves the pointer
+     * must not replace a picture queued before it. */
+    struct pw_buffer *picture = NULL;
+    struct pw_buffer *cursor = NULL;
     struct pw_buffer *next = NULL;
     while ((next = pw_stream_dequeue_buffer(ctx->stream)) != NULL) {
-        if (b != NULL) {
-            remember_skipped_damage(ctx, b->buffer);
-            /* KWin sends each cursor shape once; do not lose it with the stale frame. */
-            if (has_cursor_bitmap(b->buffer)) {
-                deliver_buffer(ctx, b, true);
+        /* KWin sends each cursor shape once; do not lose it with a stale buffer. */
+        if (cursor != NULL) {
+            if (has_cursor_bitmap(cursor->buffer)) {
+                deliver_buffer(ctx, cursor, true);
             }
-            pw_stream_queue_buffer(ctx->stream, b);
+            if (cursor != picture) {
+                pw_stream_queue_buffer(ctx->stream, cursor);
+            }
         }
-        b = next;
+        cursor = next;
+        if (has_picture(next->buffer)) {
+            if (picture != NULL) {
+                remember_skipped_damage(ctx, picture->buffer);
+                pw_stream_queue_buffer(ctx->stream, picture);
+            }
+            picture = next;
+        }
     }
-    if (!b) {
-        return;
+    /* The pointer goes first, as encoding the picture takes longer. */
+    if (cursor != NULL) {
+        deliver_buffer(ctx, cursor, true);
+        if (cursor != picture) {
+            pw_stream_queue_buffer(ctx->stream, cursor);
+        }
     }
-    deliver_buffer(ctx, b, false);
-    pw_stream_queue_buffer(ctx->stream, b);
+    if (picture != NULL) {
+        deliver_buffer(ctx, picture, false);
+        pw_stream_queue_buffer(ctx->stream, picture);
+    }
 }
 
-/* Invokes the consumer while the buffer is still ours, so KWin cannot draw into it meanwhile. */
+/* Hands over either the pointer or the picture of a buffer.
+ * Invokes the consumer while the buffer is still ours, so KWin cannot draw into it meanwhile. */
 static void deliver_buffer(struct PanePwStream *ctx, struct pw_buffer *b, bool cursor_only) {
     struct spa_buffer *buf = b->buffer;
     PanePwFrame frame;
@@ -376,10 +409,6 @@ static void deliver_buffer(struct PanePwStream *ctx, struct pw_buffer *b, bool c
         buf, SPA_META_Header, sizeof(*hdr)
     );
     if (hdr) {
-        if (hdr->flags & SPA_META_HEADER_FLAG_CORRUPTED) {
-            /* Usually "cursor moved, no new pixels". Keep the cursor, ignore the picture. */
-            cursor_only = true;
-        }
         frame.pts_ns = (uint64_t)(hdr->pts > 0 ? hdr->pts : 0);
         frame.seq = hdr->seq;
     }
@@ -414,7 +443,7 @@ static void deliver_buffer(struct PanePwStream *ctx, struct pw_buffer *b, bool c
     }
 
     /* Extract SPA_META_Cursor (separate cursor position + bitmap, never baked in video) */
-    struct spa_meta *cur_meta = spa_buffer_find_meta(buf, SPA_META_Cursor);
+    struct spa_meta *cur_meta = cursor_only ? spa_buffer_find_meta(buf, SPA_META_Cursor) : NULL;
     if (cur_meta && cur_meta->data && cur_meta->size >= sizeof(struct spa_meta_cursor)) {
         const struct spa_meta_cursor *mc = (const struct spa_meta_cursor *)cur_meta->data;
         if (spa_meta_cursor_is_valid(mc)) {
@@ -456,7 +485,7 @@ static void deliver_buffer(struct PanePwStream *ctx, struct pw_buffer *b, bool c
     void *mapped_ptrs[PANE_PW_MAX_PLANES] = {NULL, NULL, NULL, NULL};
     size_t mapped_lens[PANE_PW_MAX_PLANES] = {0, 0, 0, 0};
 
-    if (!cursor_only && buf->n_datas > 0 && buf->datas[0].chunk && buf->datas[0].chunk->size > 0) {
+    if (!cursor_only) {
         uint32_t n_planes = buf->n_datas;
         if (n_planes > PANE_PW_MAX_PLANES) {
             n_planes = PANE_PW_MAX_PLANES;

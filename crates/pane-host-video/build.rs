@@ -5,6 +5,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=csrc/pw_capture.h");
     println!("cargo:rerun-if-changed=csrc/pw_capture.c");
+    println!("cargo:rerun-if-changed=csrc/pw_capture_test.c");
     println!("cargo:rerun-if-changed=csrc/vaapi_encode.h");
     println!("cargo:rerun-if-changed=csrc/vaapi_encode.c");
     println!("cargo:rerun-if-changed=csrc/nvenc_encode.h");
@@ -30,9 +31,6 @@ fn main() {
 
     let mut build = cc::Build::new();
     build
-        .file("csrc/pw_capture.c")
-        .file("csrc/vaapi_encode.c")
-        .file("csrc/nvenc_encode.c")
         .include("csrc")
         .flag_if_supported("-std=gnu11")
         .flag_if_supported("-Wall")
@@ -52,5 +50,14 @@ fn main() {
         }
     }
 
-    build.compile("pane_host_video_native");
+    // Only the unit tests refer to this one, so it does not end up in the programs.
+    build
+        .clone()
+        .file("csrc/pw_capture_test.c")
+        .compile("pane_host_video_native_test");
+    build
+        .file("csrc/pw_capture.c")
+        .file("csrc/vaapi_encode.c")
+        .file("csrc/nvenc_encode.c")
+        .compile("pane_host_video_native");
 }
