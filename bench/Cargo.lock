@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "pane-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "pane-proto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "postcard",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "pane-transport"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bytes",

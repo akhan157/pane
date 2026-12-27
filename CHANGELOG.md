@@ -2,7 +2,7 @@
 
 The PC and the app have to be of the same version, unless it says otherwise here.
 
-## Next
+## 0.4.1 (27 December 2026)
 
 - Linux: another program of the same user could make Pane stop noticing text fields (RUSTSEC-2026-0724, in
   the library for D-Bus).
