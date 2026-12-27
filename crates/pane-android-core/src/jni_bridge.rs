@@ -291,6 +291,7 @@ impl Events for JavaEvents {
                 generation,
                 editable,
                 purpose,
+                notice,
                 ..
             } => {
                 let purpose = match purpose {
@@ -301,8 +302,17 @@ impl Events for JavaEvents {
                     InputPurpose::Number => 4,
                     InputPurpose::Terminal => 5,
                 };
-                self.call("onFocus", "(IIZI)V", |_| {
-                    Ok(vec![Int(generation as jint), Bool(editable), Int(purpose)])
+                self.call("onFocus", "(IIZILjava/lang/String;)V", |env| {
+                    let notice = match &notice {
+                        Some(text) => JArg::string(env, text)?,
+                        None => Object(JObject::null()),
+                    };
+                    Ok(vec![
+                        Int(generation as jint),
+                        Bool(editable),
+                        Int(purpose),
+                        notice,
+                    ])
                 });
             }
             ClientEvent::Clipboard(text) => {

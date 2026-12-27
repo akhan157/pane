@@ -70,6 +70,8 @@ class StreamState(val pc: Pc, settings: Settings) {
     var stats by mutableStateOf(false)
     var zoomed by mutableStateOf(false)
     var route by mutableStateOf("")
+    /** Why what is on the screen only takes input on the PC. */
+    var notice by mutableStateOf<String?>(null)
     /** Tailscale is installed, which carries files. */
     var canSend by mutableStateOf(false)
     var backdrop by mutableStateOf<ImageBitmap?>(null)
@@ -203,6 +205,7 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         // Cursor numbers start over with the next connection.
         view.releaseEverything()
         view.forgetCursors()
+        state.notice = null
         state.phase = Phase.Reconnecting
     }
 
@@ -297,7 +300,8 @@ class StreamActivity : ComponentActivity(), Native.Listener, StreamActions {
         if (view.editable) main.postDelayed(showIfStillEditable, 300)
     }
 
-    override fun focus(generation: Int, editable: Boolean, purpose: Int) {
+    override fun focus(generation: Int, editable: Boolean, purpose: Int, notice: String?) {
+        state.notice = notice
         view.setFocus(generation, editable, purpose)
         if (!state.settings.autoKeyboard) return
         if (editable && !state.keyboard && SystemClock.uptimeMillis() - tappedAt < 1500) {

@@ -29,5 +29,5 @@ mod wire;
 
 pub use client::{Hands, Picture, Shown, View, check, is_above, is_apart, shown, watch};
 pub use helper::run as help;
-pub use server::{install, remove, serve};
+pub use server::{install, prompts_allowed, remove, serve};
 pub use wire::{Desk, Held};

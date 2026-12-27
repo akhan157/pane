@@ -27,7 +27,8 @@ object Native {
         fun streaming(host: String, width: Int, height: Int, resumed: Boolean, screens: List<Screen>, modes: Int)
         fun reconnecting()
         fun ended(reason: Int, message: String)
-        fun focus(generation: Int, editable: Boolean, purpose: Int)
+        /** [notice] says why what is on the screen only takes input on the PC. */
+        fun focus(generation: Int, editable: Boolean, purpose: Int, notice: String?)
         fun clipboard(text: String)
         fun clipboardImage(id: Int, mime: String)
         /** From a background thread. A file the caller deletes, or null if the image is gone. */
@@ -119,8 +120,8 @@ object Native {
         post(id) { ended(reason, message) }
     }
 
-    @JvmStatic fun onFocus(id: Int, generation: Int, editable: Boolean, purpose: Int) =
-        post(id) { focus(generation, editable, purpose) }
+    @JvmStatic fun onFocus(id: Int, generation: Int, editable: Boolean, purpose: Int, notice: String?) =
+        post(id) { focus(generation, editable, purpose, notice) }
 
     @JvmStatic fun onClipboard(id: Int, text: String) = post(id) { clipboard(text) }
 

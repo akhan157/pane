@@ -274,6 +274,7 @@ pub enum ControlMessage {
         editable: bool,
         purpose: InputPurpose,
         caret_rect: Option<DamageRect>,
+        /// Of a password field that is not `editable`: why it only takes input on the PC, for display.
         surrounding_text: Option<String>,
     },
     /// Host -> Client: new cursor bitmap cached by `shape_id`.

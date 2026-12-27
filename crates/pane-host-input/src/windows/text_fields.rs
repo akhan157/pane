@@ -262,9 +262,15 @@ struct Reports {
     shown: Shown,
     /// Which field has the focus (consoles are all the same), and what it takes.
     field: Option<(FieldId, InputPurpose)>,
+    /// Whether prompts can be answered from the phone. Only the installer changes that, which also
+    /// restarts this program.
+    prompts_allowed: bool,
 }
 
 type FieldId = Vec<i32>;
+
+const ONLY_THERE: &str = "This can only be answered on the PC. To answer such prompts from here, run \
+    Pane's installer again and tick \"Administrator prompts\".";
 
 impl Reports {
     fn new(on_focus: OnFocus) -> Self {
@@ -274,6 +280,7 @@ impl Reports {
             generation: 0,
             shown: Shown::Desktop,
             field: None,
+            prompts_allowed: pane_secure_desktop::prompts_allowed(),
         }
     }
 
@@ -285,7 +292,10 @@ impl Reports {
         }
         match shown {
             Shown::Lock => self.tell(Some(vec![-1]), InputPurpose::Password),
-            Shown::Prompt => self.tell(None, InputPurpose::Password),
+            Shown::Prompt => {
+                let notice = (!self.prompts_allowed).then_some(ONLY_THERE);
+                self.tell_with(None, InputPurpose::Password, notice);
+            }
             Shown::Desktop => {
                 self.tell(None, InputPurpose::Normal);
                 // Looks again at what has the focus there.
@@ -310,6 +320,10 @@ impl Reports {
     }
 
     fn tell(&mut self, field: Option<FieldId>, purpose: InputPurpose) {
+        self.tell_with(field, purpose, None);
+    }
+
+    fn tell_with(&mut self, field: Option<FieldId>, purpose: InputPurpose, notice: Option<&str>) {
         debug!(?field, ?purpose, "Text field");
         self.generation = self.generation.wrapping_add(1).max(1);
         (self.on_focus)(ControlMessage::FocusState {
@@ -317,7 +331,7 @@ impl Reports {
             editable: field.is_some(),
             purpose,
             caret_rect: None,
-            surrounding_text: None,
+            surrounding_text: notice.map(Into::into),
         });
         self.field = field.map(|id| (id, purpose));
     }
@@ -488,6 +502,39 @@ mod tests {
         reports.report(1, field.clone());
         reports.report(2, field);
         assert_eq!(told.try_iter().collect::<Vec<_>>(), [true, false, true]);
+    }
+
+    #[test]
+    fn says_so_when_a_prompt_cannot_be_answered() {
+        let (tx, told) = mpsc::channel();
+        let mut reports = Reports::new(Box::new(move |msg| {
+            let ControlMessage::FocusState {
+                editable,
+                surrounding_text,
+                ..
+            } = msg
+            else {
+                panic!("{msg:?}")
+            };
+            tx.send((editable, surrounding_text.is_some())).unwrap();
+        }));
+        reports.watcher = 1;
+        for allowed in [false, true] {
+            reports.prompts_allowed = allowed;
+            reports.apart(1, Shown::Prompt, 0);
+            reports.apart(1, Shown::Desktop, 0);
+        }
+        reports.apart(1, Shown::Lock, 0);
+        assert_eq!(
+            told.try_iter().collect::<Vec<_>>(),
+            [
+                (false, true),
+                (false, false),
+                (false, false),
+                (false, false),
+                (true, false)
+            ]
+        );
     }
 
     #[test]
