@@ -104,7 +104,10 @@ interface StreamActions {
 fun StreamOverlay(state: StreamState, modifiers: Modifiers, actions: StreamActions) = Box(Modifier.fillMaxSize()) {
     when (val phase = state.phase) {
         Phase.Live -> {
-            if (state.stats) Numbers(state, Modifier.align(Alignment.TopCenter))
+            Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (state.stats) Numbers(state)
+                state.notice?.let { Strip(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+            }
             if (state.keyboard || state.keys) KeyRow(state, modifiers, actions, Modifier.align(Alignment.BottomCenter))
             if (!state.menu) Handle(state, actions)
             Menu(state, actions)
@@ -183,7 +186,7 @@ private fun BoxScope.Notice(title: String, text: String?, large: Boolean = false
 }
 
 @Composable
-private fun Numbers(state: StreamState, modifier: Modifier) {
+private fun Numbers(state: StreamState) {
     val text by produceState("") {
         while (true) {
             val (_, fps, kbps, _, _) = Native.stats()
@@ -192,14 +195,18 @@ private fun Numbers(state: StreamState, modifier: Modifier) {
             delay(500)
         }
     }
-    Text(
-        text,
-        modifier.windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp).clip(RoundedCornerShape(8.dp))
-            .background(Dusk.copy(alpha = 0.78f)).padding(horizontal = 10.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-        color = Color.White,
-    )
+    Strip(text)
 }
+
+/** A line or two at the top. Touches go through it. */
+@Composable
+private fun Strip(text: String, modifier: Modifier = Modifier) = Text(
+    text,
+    modifier.windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp).widthIn(max = 480.dp).clip(RoundedCornerShape(8.dp))
+        .background(Dusk.copy(alpha = 0.78f)).padding(horizontal = 10.dp, vertical = 4.dp),
+    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+    color = Color.White,
+)
 
 /** Keyboard and menu. Can be moved out of the way along either side. */
 @Composable

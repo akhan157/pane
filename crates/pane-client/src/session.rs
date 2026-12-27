@@ -113,6 +113,8 @@ pub enum ClientEvent {
         editable: bool,
         purpose: pane_proto::InputPurpose,
         caret: Option<pane_proto::DamageRect>,
+        /// Why what is on the screen only takes input on the PC, for display.
+        notice: Option<String>,
     },
     Clipboard(String),
     /// Copied on the PC. [`Client::image`] gets it.
@@ -836,12 +838,14 @@ impl Inner {
                 editable,
                 purpose,
                 caret_rect,
-                ..
+                surrounding_text,
             } => ClientEvent::Focus {
                 generation: focus_generation,
                 editable,
                 purpose,
                 caret: caret_rect,
+                notice: surrounding_text
+                    .filter(|_| !editable && purpose == pane_proto::InputPurpose::Password),
             },
             ControlMessage::CursorShape {
                 shape_id,
