@@ -4,6 +4,11 @@ all-features = false
 
 [advisories]
 unmaintained = "workspace"
+ignore = [
+    # Another program of the same user could make the PC app lose its tray icon and screen reader support.
+    # Pane's own parts use a fixed version; this one comes with Slint. Remove this once Slint has moved on.
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 # Everything has to be compatible with GPL-3.0.

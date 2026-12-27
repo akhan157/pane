@@ -11,7 +11,6 @@ updates:
       # Other libraries still use the older ones, so Pane would contain both.
       - { dependency-name: windows, versions: [">=0.63"] }
       - { dependency-name: windows-core, versions: [">=0.63"] }
-      - { dependency-name: zbus, versions: [">=6"] }
       # Has to be the one mdns-sd uses, see crates/pane-transport/Cargo.toml.
       - { dependency-name: if-addrs, versions: [">=0.16"] }
       # Needs crates/pane-android-core/src/jni_bridge.rs to be rewritten.

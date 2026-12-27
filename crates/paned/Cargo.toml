@@ -27,10 +27,10 @@ pane-client = { path = "../pane-client" }
 ash = "0.38"
 futures-util = "0.3"
 wayland-client = "0.31"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
 
 [target.'cfg(windows)'.dependencies]
 pane-secure-desktop = { path = "../pane-secure-desktop" }
