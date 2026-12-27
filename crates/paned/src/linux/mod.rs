@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::debug;
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 use crate::desktop::Decision;
 
@@ -41,8 +41,7 @@ pub fn stop_requested() -> Result<impl Future<Output = ()>> {
 #[zbus::proxy(
     interface = "org.freedesktop.Notifications",
     default_service = "org.freedesktop.Notifications",
-    default_path = "/org/freedesktop/Notifications",
-    gen_blocking = false
+    default_path = "/org/freedesktop/Notifications"
 )]
 trait Notifications {
     #[allow(clippy::too_many_arguments)]
@@ -54,7 +53,7 @@ trait Notifications {
         summary: &str,
         body: &str,
         actions: &[&str],
-        hints: HashMap<&str, Value<'_>>,
+        hints: HashMap<&str, Variant<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
     fn close_notification(&self, id: u32) -> zbus::Result<()>;
@@ -67,8 +66,7 @@ trait Notifications {
 #[zbus::proxy(
     interface = "org.freedesktop.ScreenSaver",
     default_service = "org.freedesktop.ScreenSaver",
-    default_path = "/org/freedesktop/ScreenSaver",
-    gen_blocking = false
+    default_path = "/org/freedesktop/ScreenSaver"
 )]
 trait ScreenSaver {
     fn inhibit(&self, application_name: &str, reason: &str) -> zbus::Result<u32>;
@@ -77,8 +75,7 @@ trait ScreenSaver {
 #[zbus::proxy(
     interface = "org.freedesktop.PowerManagement.Inhibit",
     default_service = "org.freedesktop.PowerManagement",
-    default_path = "/org/freedesktop/PowerManagement/Inhibit",
-    gen_blocking = false
+    default_path = "/org/freedesktop/PowerManagement/Inhibit"
 )]
 trait PowerManagement {
     fn inhibit(&self, application: &str, reason: &str) -> zbus::Result<u32>;
@@ -117,9 +114,12 @@ async fn notify(
     let proxy = NotificationsProxy::new(bus).await?;
     let mut chosen = proxy.receive_action_invoked().await?;
     let mut closed = proxy.receive_notification_closed().await?;
-    let mut hints = HashMap::from([("desktop-entry", Value::from("io.github.akhan157.pane.host"))]);
+    let mut hints = HashMap::from([(
+        "desktop-entry",
+        Variant::from("io.github.akhan157.pane.host"),
+    )]);
     if urgent {
-        hints.insert("urgency", Value::U8(2));
+        hints.insert("urgency", Variant::U8(2));
     }
     let expire = if urgent { 0 } else { -1 };
     let id = proxy
@@ -255,7 +255,7 @@ impl KeepAwake {
         }
         // The inhibition lasts as long as this connection does, so it cannot leak.
         let bus = async {
-            let bus = zbus::connection::Builder::session()?.build().await?;
+            let bus = zbus::connection::Builder::session().build().await?;
             let why = "Desktop is being viewed remotely";
             if monitors {
                 ScreenSaverProxy::new(&bus)
@@ -302,7 +302,7 @@ mod tests {
             _title: &str,
             _body: &str,
             _actions: Vec<String>,
-            _hints: HashMap<String, Value<'_>>,
+            _hints: HashMap<String, Variant<'_>>,
             _expire: i32,
         ) -> u32 {
             let _ = self.0.send(None);
@@ -321,15 +321,13 @@ mod tests {
 
     #[tokio::test]
     async fn only_open_notifications_are_closed() {
-        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let (tx, mut calls) = mpsc::unbounded_channel();
         let guid = zbus::Guid::generate();
         let desktop = zbus::connection::Builder::unix_stream(theirs)
             .server(guid)
-            .unwrap()
             .p2p()
             .serve_at(PATH, Desktop(tx))
-            .unwrap()
             .build();
         let bus = zbus::connection::Builder::unix_stream(ours).p2p().build();
         let (desktop, bus) = tokio::try_join!(desktop, bus).unwrap();

@@ -147,8 +147,8 @@ pub fn parse_state_changed_body(body: &zbus::message::Body) -> Option<(String, i
         String,
         i32,
         i32,
-        zbus::zvariant::OwnedValue,
-        (String, zbus::zvariant::OwnedObjectPath),
+        zbus::OwnedVariant,
+        (String, zbus::OwnedObjectPath),
     )>() {
         return Some((detail, detail1));
     }
@@ -156,8 +156,8 @@ pub fn parse_state_changed_body(body: &zbus::message::Body) -> Option<(String, i
         String,
         i32,
         i32,
-        zbus::zvariant::OwnedValue,
-        HashMap<String, zbus::zvariant::OwnedValue>,
+        zbus::OwnedVariant,
+        HashMap<String, zbus::OwnedVariant>,
     )>() {
         return Some((detail, detail1));
     }
@@ -172,7 +172,7 @@ async fn run_atspi_listener(tx: mpsc::Sender<ControlMessage>) -> anyhow::Result<
         anyhow::bail!("org.a11y.Bus returned empty accessibility bus address");
     }
 
-    let a11y_conn = zbus::connection::Builder::address(a11y_addr.as_str())?
+    let a11y_conn = zbus::connection::Builder::address(a11y_addr.as_str())
         .build()
         .await?;
 
@@ -440,17 +440,16 @@ mod tests {
 
     #[test]
     fn parses_both_atspi_state_changed_wire_signatures() {
-        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+        use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
         // 1. Standard Qt6/KDE/GTK/Chromium `siiv(so)` signature
         let app_path = OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root").unwrap();
-        let any_val = OwnedValue::try_from(Value::from(0i32)).unwrap();
+        let any_val = OwnedVariant::try_from(Variant::from(0i32)).unwrap();
         let msg_so = zbus::Message::signal(
             "/org/a11y/atspi/accessible/1",
             "org.a11y.atspi.Event.Object",
             "StateChanged",
         )
-        .unwrap()
         .build(&("focused", 1i32, 0i32, any_val, (":1.42", app_path)))
         .unwrap();
         assert_eq!(
@@ -459,14 +458,13 @@ mod tests {
         );
 
         // 2. Extended `siiva{sv}` dictionary signature
-        let any_val2 = OwnedValue::try_from(Value::from(0i32)).unwrap();
-        let props: HashMap<String, OwnedValue> = HashMap::new();
+        let any_val2 = OwnedVariant::try_from(Variant::from(0i32)).unwrap();
+        let props: HashMap<String, OwnedVariant> = HashMap::new();
         let msg_dict = zbus::Message::signal(
             "/org/a11y/atspi/accessible/2",
             "org.a11y.atspi.Event.Object",
             "StateChanged",
         )
-        .unwrap()
         .build(&("focused", 0i32, 0i32, any_val2, props))
         .unwrap();
         assert_eq!(
